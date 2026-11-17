@@ -4,13 +4,16 @@
 # It opens a colorful test page in Chrome, maximized, so the pill sits over color, launches Driftbar with
 # DRIFTBAR_GLASS=backdrop, saves a screenshot of the bottom of the screen, then quits Driftbar and
 # restores your taskbar (auto-hide ON).
+# -Root: the checkout to test (default this repo). Before T01 merges, pass the T01 worktree:
+#   -Root C:\Users\jande\Projects\Driftbar\.claude\worktrees\feat-t01-2f4c37
 param(
-  [string]$Exe = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src-tauri\target\release\driftbar.exe'),
+  [string]$Root = (Split-Path $PSScriptRoot -Parent),
   [string]$Out = (Join-Path $env:TEMP 'driftbar-glass-check.png'),
   [int]$Seconds = 8
 )
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot -Parent
+$root = $Root
+$Exe = Join-Path $root 'src-tauri\target\release\driftbar.exe'
 
 Write-Host '--- PC state'
 $gpu = Get-CimInstance Win32_VideoController | Where-Object Name -like '*Intel*' | Select-Object -First 1
@@ -52,5 +55,5 @@ Write-Host 'Look at the pill: you should see the color stripes BLURRED through i
 Write-Host '--- Cleanup'
 Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
-& (Join-Path $PSScriptRoot 'restore-taskbar.ps1') -AutoHide On
+& (Join-Path $root 'scripts\restore-taskbar.ps1') -AutoHide On -Force
 Start-Process $Out
