@@ -14,8 +14,8 @@
   import Status from "$lib/dock/Status.svelte";
   import SearchButton from "$lib/dock/SearchButton.svelte";
   import { msUntilNextMinute } from "$lib/clock";
-  import { DockController, fadeIn, lerpShape, parseEase, parseMs, parsePx, type Mode, type Shape } from "$lib/dockState";
-  import { dockHide, dockReady, getDockMode, getGlass, glassAttr, layoutDock, onDockMode, setDockShape, showDockMenu, windowReady, type BackendMode } from "$lib/ipc";
+  import { DockController, fadeIn, lerpShape, ModeSync, parseEase, parseMs, parsePx, type Mode, type Shape } from "$lib/dockState";
+  import { dockHide, dockReady, dockStartup, getDockMode, getGlass, glassAttr, layoutDock, onDockMode, setDockShape, showDockMenu, windowReady, type BackendMode } from "$lib/ipc";
 
   // Last part of an expand/collapse during which the incoming contents fade in (STYLE "Motion").
   const CONTENT_FADE_MS = 80;
@@ -148,14 +148,13 @@
     };
     clockTimer = setTimeout(tick, msUntilNextMinute(now));
 
-    (async () => {
-      // Before the first painted frame (the window stays hidden until dockReady): with no native glass, the
-      // tokens' readable CSS tint (tokens.css :root[data-glass="css"]).
-      const glass = glassAttr(await getGlass());
-      document.documentElement.dataset.glass = glass;
-      windowWidth = await layoutDock(dockH, parsePx(tok("--dock-offset")), margin);
-      laidOut = true;
-      const initial = await getDockMode();
+    // T07: subscribe to "dock-mode" first, then read the snapshot; ModeSync holds events until the first frame is
+    // set up and lets only the newest seq win, so a change during startup is never lost or undone.
+    const sync = new ModeSync<BackendMode>();
+    let disposed = false;
+
+    // The first frame: snap to the start mode; show the window unless it starts hidden.
+    const applyInitial = (initial: BackendMode) => {
       if (initial === "hidden") {
         hidden = true;
         ctrl.setBackend("pill");
@@ -163,13 +162,36 @@
       } else {
         ctrl.setBackend(initial); // may start an animation; snap instead for the first frame
         snapTo(initial);
+        showAfterPaint();
       }
-      unlisten = await onDockMode(onBackend);
-      if (!hidden) showAfterPaint();
-      void windowReady(`dock (data-glass=${document.documentElement.dataset.glass})`);
+    };
+
+    (async () => {
+      try {
+        unlisten = await onDockMode((s) => sync.event(s));
+        if (disposed) unlisten();
+        // Before the first painted frame (the window stays hidden until dockReady): with no native glass, the
+        // tokens' readable CSS tint (tokens.css :root[data-glass="css"]).
+        const glass = glassAttr(await getGlass());
+        document.documentElement.dataset.glass = glass;
+        windowWidth = await layoutDock(dockH, parsePx(tok("--dock-offset")), margin);
+        laidOut = true;
+        applyInitial(sync.start(await getDockMode(), onBackend));
+        // Starting hidden (a fullscreen app in front) never calls dockReady, so report ready here. Otherwise the
+        // backend marks ready inside dock_ready, once the window is really shown (a failed show restores the taskbar).
+        if (hidden) void dockStartup(null);
+        void windowReady(`dock (data-glass=${document.documentElement.dataset.glass})`);
+      } catch (e) {
+        // The backend restores the taskbar on this report (and would at its deadline anyway).
+        void dockStartup(String(e)).catch(() => {});
+        // Keep running as a plain dock if the window is at least laid out: live modes from here on, starting from
+        // the newest buffered mode if one arrived (a buffered "hidden" stays hidden), else full.
+        if (laidOut) applyInitial(sync.start({ mode: "full", seq: -1 }, onBackend));
+      }
     })();
 
     return () => {
+      disposed = true;
       unlisten?.();
       resizes.disconnect();
       clearTimeout(clockTimer);

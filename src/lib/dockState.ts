@@ -75,6 +75,35 @@ export class DockController {
   }
 }
 
+/** Latest-wins sync of the backend mode (T07): subscribe first, then read the snapshot. Events that arrive before
+ *  `start` are held (not applied: the page isn't laid out yet); after `start` they go to `live`. Anything with a seq
+ *  not newer than the last one accepted (an older snapshot, an event that lost a race) is dropped. */
+export class ModeSync<M> {
+  private seq = -1;
+  private mode: M | null = null;
+  private live: ((mode: M) => void) | null = null;
+
+  private accept(s: { mode: M; seq: number }): boolean {
+    if (s.seq <= this.seq) return false;
+    this.seq = s.seq;
+    this.mode = s.mode;
+    return true;
+  }
+
+  /** A `dock-mode` event. */
+  event(s: { mode: M; seq: number }): void {
+    if (this.accept(s) && this.live) this.live(s.mode);
+  }
+
+  /** Applies the `getDockMode` snapshot (if it's the newest) and starts live delivery. Returns the mode to start in. */
+  start(snapshot: { mode: M; seq: number }, live: (mode: M) => void): M {
+    this.accept(snapshot);
+    this.live = live;
+    // Nothing accepted at all (a seq -1 placeholder snapshot and no event yet): the snapshot's mode.
+    return this.mode ?? snapshot.mode;
+  }
+}
+
 /** CSS-style cubic-bezier(x1, y1, x2, y2) as a function of progress t in [0, 1]. */
 export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (t: number) => number {
   const bez = (a: number, b: number, s: number) => 3 * a * s * (1 - s) ** 2 + 3 * b * s * s * (1 - s) + s ** 3;

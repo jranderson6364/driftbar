@@ -28,9 +28,11 @@ mod taskbar;
 mod window_list;
 mod windows;
 
-use dock_state::Mode;
+use dock_state::{DockState, Mode};
 use serde::Serialize;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tauri::ipc::Invoke;
 use tauri::menu::{Menu, MenuItem};
 use tauri::window::{Effect, EffectsBuilder};
@@ -49,26 +51,44 @@ pub fn app_info_value() -> AppInfo {
     }
 }
 
-/// The backend dock mode. Every change is decide-and-set under one lock ([`DockMode::update`]), so a
-/// force-expand can't be undone by a watcher decision computed from a mode read before it.
-struct DockMode(Mutex<Mode>);
+/// What `get_dock_mode` returns and what the `dock-mode` event carries: the mode plus a sequence number that grows
+/// with every change (T07). Emits happen after the lock is released and can reorder across threads, and the page reads
+/// a snapshot while already subscribed, so the page applies only a `seq` newer than the last one it applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DockSnapshot {
+    mode: Mode,
+    seq: u64,
+}
+
+/// The backend dock state. Every change is decide-and-set under one lock ([`DockMode::update`]), so a
+/// force-expand can't be undone by a watcher decision computed from a state read before it.
+struct DockMode(Mutex<(DockState, u64)>);
 
 impl DockMode {
     fn new(initial: Mode) -> Self {
-        DockMode(Mutex::new(initial))
+        DockMode(Mutex::new((DockState::new(initial), 0)))
     }
 
+    fn snapshot(&self) -> DockSnapshot {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        DockSnapshot { mode: g.0.mode, seq: g.1 }
+    }
+
+    #[cfg(test)]
     fn get(&self) -> Mode {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.snapshot().mode
     }
 
-    /// Computes the next mode from the current one and stores it, atomically. Returns `Some(next)` if it changed.
-    fn update(&self, f: impl FnOnce(Mode) -> Mode) -> Option<Mode> {
-        let mut mode = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let next = f(*mode);
-        (next != *mode).then(|| {
-            *mode = next;
-            next
+    /// Computes the next state from the current one and stores it, atomically. Returns the new snapshot if the
+    /// displayed mode changed (the sequence number is bumped under the same lock).
+    fn update(&self, f: impl FnOnce(DockState) -> DockState) -> Option<DockSnapshot> {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let next = f(g.0);
+        let changed = next.mode != g.0.mode;
+        g.0 = next;
+        changed.then(|| {
+            g.1 += 1;
+            DockSnapshot { mode: next.mode, seq: g.1 }
         })
     }
 }
@@ -82,8 +102,78 @@ fn app_info() -> AppInfo {
 }
 
 #[tauri::command]
-fn get_dock_mode(state: tauri::State<DockMode>) -> Mode {
-    state.get()
+fn get_dock_mode(state: tauri::State<DockMode>) -> DockSnapshot {
+    state.snapshot()
+}
+
+/// `DRIFTBAR_SIMULATE_STARTUP_FAILURE` (T07, for testing the readiness deadline without breaking anything):
+/// `error` makes `layout_dock` fail (the page reports a startup error), `silent` makes the backend ignore the page's
+/// ready reports (the deadline passes). Anything else: normal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SimulatedFailure {
+    None,
+    Error,
+    Silent,
+}
+
+fn simulated_failure(env: Option<&str>) -> SimulatedFailure {
+    match env.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("error") => SimulatedFailure::Error,
+        Some("silent") => SimulatedFailure::Silent,
+        _ => SimulatedFailure::None,
+    }
+}
+
+fn simulated_failure_by_env() -> SimulatedFailure {
+    simulated_failure(std::env::var("DRIFTBAR_SIMULATE_STARTUP_FAILURE").ok().as_deref())
+}
+
+type Startup = taskbar::StartupGuard<taskbar::SystemTakeover>;
+
+/// When setup() ran, for the launch → ready time.
+static LAUNCHED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Feeds the readiness guard. A restore sleeps (`taskbar::restore`), so an event that can restore runs on its own
+/// thread, never on the main thread a sync command runs on.
+fn startup_event(app: &AppHandle, event: taskbar::StartupEvent, why: String) {
+    let app = app.clone();
+    let run = move || {
+        let Some(guard) = app.try_state::<Startup>() else { return };
+        let before_ready = event == taskbar::StartupEvent::Ready;
+        let state = guard.on(event, &why);
+        if before_ready && state == taskbar::Startup::Ready {
+            if let Some(t) = LAUNCHED.get().filter(|_| !READY_LOGGED.swap(true, Ordering::SeqCst)) {
+                taskbar::log(&format!("startup: dock ready {} ms after launch (deadline {} s); takeover kept", t.elapsed().as_millis(), taskbar::READY_DEADLINE.as_secs()));
+            }
+        } else if before_ready && state == taskbar::Startup::Restored && !READY_LOGGED.swap(true, Ordering::SeqCst) {
+            taskbar::log("startup: dock ready after the taskbar was restored; staying a plain dock (no re-takeover)");
+        }
+    };
+    if event == taskbar::StartupEvent::Ready {
+        run();
+    } else {
+        std::thread::spawn(run);
+    }
+}
+
+static READY_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The page's startup sequence failed (`error` set), or finished while the dock starts hidden (`error` null: a
+/// fullscreen app is in front, so nothing may be shown and `dock_ready` doesn't run yet). When the dock starts
+/// visible, "ready" comes from `dock_ready` once the window is really shown.
+#[tauri::command]
+fn dock_startup(app: AppHandle, error: Option<String>) {
+    if simulated_failure_by_env() == SimulatedFailure::Silent {
+        taskbar::log("startup: DRIFTBAR_SIMULATE_STARTUP_FAILURE=silent: ignoring the page's startup report");
+        return;
+    }
+    match error {
+        None => startup_event(&app, taskbar::StartupEvent::Ready, String::new()),
+        Some(e) => {
+            taskbar::log(&format!("ERROR startup: the dock page reported: {e}"));
+            startup_event(&app, taskbar::StartupEvent::Error, format!("the dock page failed to start ({e})"));
+        }
+    }
 }
 
 /// Sizes the dock window **once** to the maximum dock width: the primary monitor's work-area width minus
@@ -92,6 +182,9 @@ fn get_dock_mode(state: tauri::State<DockMode>) -> Mode {
 /// capsule is only the window region (`set_dock_shape`), so slot width changes can't make it flicker.
 #[tauri::command]
 fn layout_dock(app: AppHandle, height: f64, offset: f64, margin: f64) -> Result<f64, String> {
+    if simulated_failure_by_env() == SimulatedFailure::Error {
+        return Err("DRIFTBAR_SIMULATE_STARTUP_FAILURE=error: simulated layout_dock failure".into());
+    }
     let dock = dock_window(&app)?;
     let mon = app.primary_monitor().map_err(|e| e.to_string())?.ok_or("no primary monitor")?;
     let scale = mon.scale_factor();
@@ -136,18 +229,40 @@ fn set_dock_shape(app: AppHandle, width: f64, height: f64) -> Result<(), String>
 }
 
 /// Shows the dock (without taking focus) once the front end has painted its first frame, so there is
-/// never a blank or white frame.
+/// never a blank or white frame. It also counts as "ready" for the startup deadline (idempotent). After a restore it
+/// still shows the dock: Driftbar keeps running as a plain dock.
 #[tauri::command]
 fn dock_ready(app: AppHandle) -> Result<(), String> {
-    let dock = dock_window(&app)?;
+    if simulated_failure_by_env() == SimulatedFailure::Silent {
+        return Ok(()); // simulate a page that never gets its window up
+    }
+    // Ready (for the startup deadline) only once the window is really visible; a failed show is a startup error, so
+    // the taskbar comes back right away instead of at the deadline.
+    match show_dock(&app) {
+        Ok(()) => {
+            startup_event(&app, taskbar::StartupEvent::Ready, String::new());
+            taskbar::log("dock shown");
+            Ok(())
+        }
+        Err(e) => {
+            taskbar::log(&format!("ERROR showing the dock: {e}"));
+            startup_event(&app, taskbar::StartupEvent::Error, format!("the dock window could not be shown ({e})"));
+            Err(e)
+        }
+    }
+}
+
+/// Shows the dock without activating it and checks that it is visible afterwards.
+fn show_dock(app: &AppHandle) -> Result<(), String> {
+    let dock = dock_window(app)?;
     let hwnd = win32::Win32::Foundation::HWND(dock.hwnd().map_err(|e| e.to_string())?.0);
-    unsafe {
-        use win32::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow};
+    let visible = unsafe {
+        use win32::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, IsWindowVisible, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow};
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    }
-    taskbar::log("dock shown");
-    Ok(())
+        IsWindowVisible(hwnd).as_bool()
+    };
+    if visible { Ok(()) } else { Err("the dock window is not visible after ShowWindow".into()) }
 }
 
 /// Hides the dock window, for T06's `hidden` mode (a fullscreen app in front): nothing is drawn and nothing
@@ -318,25 +433,21 @@ fn route(command: &str) -> Option<usize> {
 
 fn invoke_handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
     let modules = module_handlers();
-    let core: Handler = Box::new(tauri::generate_handler![app_info, get_dock_mode, layout_dock, set_dock_shape, dock_ready, dock_hide, window_ready, show_dock_menu, get_glass]);
+    let core: Handler = Box::new(tauri::generate_handler![app_info, get_dock_mode, layout_dock, set_dock_shape, dock_ready, dock_startup, dock_hide, window_ready, show_dock_menu, get_glass]);
     move |invoke: Invoke<Wry>| match route(invoke.message.command()) {
         Some(i) => modules[i](invoke),
         None => core(invoke),
     }
 }
 
-/// Sets the backend dock mode (updates what `get_dock_mode` returns and emits `dock-mode` on a change).
-/// The force-expand path for T04's hotkey and T06 is `crate::set_dock_mode(app, Mode::Full)`: no lib.rs edit.
-/// A forced `Full` stays until a foreground event that really decides otherwise: our own window (the search
-/// panel), shell surfaces and unknown windows keep the current mode (`dock_state::decide`).
-pub(crate) fn set_dock_mode(app: &AppHandle, next: Mode) {
-    update_dock_mode(app, |_| next);
-}
-
-/// Decide-and-set under the one lock; the emit happens after the lock is released (on change only).
-fn update_dock_mode(app: &AppHandle, f: impl FnOnce(Mode) -> Mode) {
-    if let Some(next) = app.state::<DockMode>().update(f) {
-        let _ = app.emit_to("dock", "dock-mode", next);
+/// The only way the backend dock state changes (the watcher, `dock_state::force_expand` and `release_force`):
+/// decide-and-set under the one lock; `get_dock_mode` reads the same state, and `dock-mode` is emitted after the lock
+/// is released, on a change of the displayed mode only, with its sequence number.
+pub(crate) fn update_dock_state(app: &AppHandle, f: impl FnOnce(DockState) -> DockState) {
+    let Some(state) = app.try_state::<DockMode>() else { return };
+    if let Some(snap) = state.update(f) {
+        taskbar::log(&format!("dock mode: {:?} (seq {})", snap.mode, snap.seq));
+        let _ = app.emit_to("dock", "dock-mode", snap);
     }
 }
 
@@ -345,7 +456,101 @@ fn start_dock_state(app: &AppHandle) {
     app.manage(DockMode::new(initial));
     let handle = app.clone();
     windows::watch_foreground(move |fg| {
-        update_dock_mode(&handle, |prev| dock_state::decide(prev, fg));
+        update_dock_state(&handle, |s| s.foreground(fg));
+    });
+}
+
+const SEARCH: &str = "search";
+
+fn search_visible(app: &AppHandle) -> bool {
+    app.get_webview_window(SEARCH).and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
+/// Bumped by each panel watcher; an older watcher stops as soon as it sees a newer one.
+static PANEL_WATCH: AtomicU64 = AtomicU64::new(0);
+
+/// How the panel watcher waits (T07 fix 3). Polling runs only while the panel is open (nothing ticks at rest).
+const PANEL_SHOW_WAIT: Duration = Duration::from_millis(1500);
+const PANEL_POLL: Duration = Duration::from_millis(40);
+/// After the panel hides, let the foreground settle before reading it, then read it once more a little later:
+/// Chrome in fullscreen reported a rect 1 px short of the monitor right after getting focus back (T07 repro).
+const PANEL_SETTLE: [Duration; 2] = [Duration::from_millis(150), Duration::from_millis(600)];
+
+/// Watches the search panel until it is dismissed, by any path (Esc, blur, Alt+F4, the hotkey, the dock button,
+/// launching a result, a power action), then releases any force-expand and reconciles with the real foreground. If
+/// the panel never shows (a failed show), it releases right away. Started by the hotkey and on every panel focus.
+pub(crate) fn watch_panel_dismissal(app: &AppHandle) {
+    let generation = PANEL_WATCH.fetch_add(1, Ordering::SeqCst) + 1;
+    let current = move || PANEL_WATCH.load(Ordering::SeqCst) == generation;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let t0 = Instant::now();
+        while !search_visible(&app) {
+            if !current() {
+                return;
+            }
+            if t0.elapsed() > PANEL_SHOW_WAIT {
+                taskbar::log("search panel never showed; releasing the force-expand");
+                dock_state::release_force(&app);
+                return;
+            }
+            std::thread::sleep(PANEL_POLL);
+        }
+        while search_visible(&app) {
+            if !current() {
+                return;
+            }
+            std::thread::sleep(PANEL_POLL);
+        }
+        for wait in PANEL_SETTLE {
+            std::thread::sleep(wait);
+            if !current() || search_visible(&app) {
+                return; // reopened: the newer watcher owns it
+            }
+            dock_state::release_force(&app);
+        }
+    });
+}
+
+/// What a window's close request (Alt+F4, WM_CLOSE) does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseAction {
+    /// The dock: quit the app (and restore the taskbar) rather than leave a windowless process.
+    Quit,
+    /// The search panel: never destroy it (the hotkey couldn't reopen it); reset and hide instead.
+    HideSearch,
+    Allow,
+}
+
+fn close_action(label: &str) -> CloseAction {
+    match label {
+        "dock" => CloseAction::Quit,
+        SEARCH => CloseAction::HideSearch,
+        _ => CloseAction::Allow,
+    }
+}
+
+/// Alt+F4 on the panel: ask the page to reset and hide (like the hotkey), with a backstop if it doesn't.
+fn hide_search_on_close(app: &AppHandle) {
+    let _ = app.emit_to(SEARCH, search::EVENT_CLOSE, ());
+    let h = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = search::hide(&h, "alt+f4 backstop");
+    });
+}
+
+/// Arms the readiness deadline (T07 fix 1): if the dock hasn't reported ready by then, restore the taskbar.
+fn start_ready_deadline(app: &AppHandle) {
+    let _ = LAUNCHED.set(Instant::now());
+    app.manage(Startup::new(taskbar::SystemTakeover));
+    let h = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(taskbar::READY_DEADLINE);
+        let why = format!("the dock did not report ready within {} s", taskbar::READY_DEADLINE.as_secs());
+        if let Some(g) = h.try_state::<Startup>() {
+            g.on(taskbar::StartupEvent::Deadline, &why);
+        }
     });
 }
 
@@ -372,6 +577,7 @@ pub fn run() {
         .setup(|app| {
             taskbar::log(&format!("launch v{}", env!("CARGO_PKG_VERSION")));
             taskbar::apply(); // skipped (and logged) with DRIFTBAR_NO_TAKEOVER=1
+            start_ready_deadline(app.handle());
             if let Some(dock) = app.get_webview_window("dock") {
                 apply_glass(&dock);
             }
@@ -401,11 +607,19 @@ pub fn run() {
                 app.exit(0);
             }
         })
-        .on_window_event(|window, event| {
-            // Alt+F4 on the dock quits the app (and restores) rather than leaving a windowless process.
-            if window.label() == "dock" && matches!(event, WindowEvent::CloseRequested { .. }) {
-                window.app_handle().exit(0);
-            }
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => match close_action(window.label()) {
+                CloseAction::Quit => window.app_handle().exit(0),
+                CloseAction::HideSearch => {
+                    api.prevent_close();
+                    taskbar::log("search: close requested (Alt+F4); hiding instead");
+                    hide_search_on_close(window.app_handle());
+                }
+                CloseAction::Allow => {}
+            },
+            // Every time the panel gets focus (hotkey, dock button), watch for its dismissal (fix 3).
+            WindowEvent::Focused(true) if window.label() == SEARCH => watch_panel_dismissal(window.app_handle()),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -453,20 +667,29 @@ mod tests {
     }
 
     #[test]
-    fn dock_mode_update_reports_changes_only() {
+    fn dock_mode_update_reports_changes_only_with_a_growing_seq() {
         let m = DockMode::new(Mode::Pill);
-        assert_eq!(m.update(|_| Mode::Pill), None);
-        assert_eq!(m.update(|_| Mode::Full), Some(Mode::Full));
-        assert_eq!(m.get(), Mode::Full);
+        assert_eq!(m.snapshot(), DockSnapshot { mode: Mode::Pill, seq: 0 });
+        assert_eq!(m.update(|s| s), None);
+        assert_eq!(m.update(DockState::force), Some(DockSnapshot { mode: Mode::Full, seq: 1 }));
+        assert_eq!(m.update(DockState::force), None, "a second force changes nothing shown");
+        assert_eq!(m.update(|s| s.release(crate::windows::Foreground::Unknown)), Some(DockSnapshot { mode: Mode::Pill, seq: 2 }));
+        assert_eq!(m.get(), Mode::Pill);
+    }
+
+    #[test]
+    fn dock_snapshot_serializes_for_the_page() {
+        let v = serde_json::to_value(DockSnapshot { mode: Mode::Hidden, seq: 7 }).unwrap();
+        assert_eq!(v, serde_json::json!({ "mode": "hidden", "seq": 7 }));
     }
 
     #[test]
     fn force_expand_survives_own_shell_and_unknown_foreground_events() {
         use crate::windows::Foreground;
         let m = DockMode::new(Mode::Pill);
-        m.update(|_| Mode::Full); // the hotkey's force-expand
+        m.update(DockState::force); // the hotkey's force-expand
         for fg in [Foreground::Own, Foreground::Shell, Foreground::Unknown] {
-            assert_eq!(m.update(|prev| dock_state::decide(prev, fg)), None);
+            assert_eq!(m.update(|s| s.foreground(fg)), None);
         }
         assert_eq!(m.get(), Mode::Full);
     }
@@ -477,7 +700,6 @@ mod tests {
     fn concurrent_watcher_events_never_undo_a_force_expand() {
         use crate::windows::Foreground;
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
         for _ in 0..200 {
             let m = Arc::new(DockMode::new(Mode::Pill));
             let stop = Arc::new(AtomicBool::new(false));
@@ -485,16 +707,64 @@ mod tests {
                 let (m, stop) = (m.clone(), stop.clone());
                 std::thread::spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
-                        m.update(|prev| dock_state::decide(prev, Foreground::Own));
+                        m.update(|s| s.foreground(Foreground::Own));
                     }
                 })
             };
-            m.update(|_| Mode::Full);
+            m.update(DockState::force);
             std::thread::yield_now();
             stop.store(true, Ordering::Relaxed);
             watcher.join().unwrap();
             assert_eq!(m.get(), Mode::Full);
+            // ...and the release (T07) still finds the remembered mode.
+            m.update(|s| s.release(Foreground::Own));
+            assert_eq!(m.get(), Mode::Pill);
         }
+    }
+
+    #[test]
+    fn concurrent_changes_get_distinct_increasing_seqs() {
+        use crate::windows::Foreground;
+        use std::sync::Arc;
+        let m = Arc::new(DockMode::new(Mode::Full));
+        let maxed = Foreground::App { on_primary: true, covers_monitor: true };
+        let threads: Vec<_> = (0..4)
+            .map(|i| {
+                let m = m.clone();
+                std::thread::spawn(move || {
+                    let mut seen = vec![];
+                    for _ in 0..500 {
+                        let fg = if i % 2 == 0 { maxed } else { Foreground::Desktop };
+                        if let Some(s) = m.update(|s| s.foreground(fg)) {
+                            seen.push(s.seq);
+                        }
+                    }
+                    seen
+                })
+            })
+            .collect();
+        let mut all: Vec<u64> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n, "no seq handed out twice");
+        assert_eq!(m.snapshot().seq, n as u64);
+    }
+
+    #[test]
+    fn alt_f4_quits_from_the_dock_and_only_hides_the_search_panel() {
+        assert_eq!(close_action("dock"), CloseAction::Quit);
+        assert_eq!(close_action("search"), CloseAction::HideSearch);
+        assert_eq!(close_action("anything-else"), CloseAction::Allow);
+    }
+
+    #[test]
+    fn simulated_startup_failure_switch() {
+        assert_eq!(simulated_failure(None), SimulatedFailure::None);
+        assert_eq!(simulated_failure(Some("")), SimulatedFailure::None);
+        assert_eq!(simulated_failure(Some("bogus")), SimulatedFailure::None);
+        assert_eq!(simulated_failure(Some(" Error ")), SimulatedFailure::Error);
+        assert_eq!(simulated_failure(Some("silent")), SimulatedFailure::Silent);
     }
 
     #[test]
@@ -505,7 +775,7 @@ mod tests {
                 assert!(i == j || !b.starts_with(a), "{a} is a prefix of {b}");
             }
         }
-        for core in ["app_info", "get_dock_mode", "layout_dock", "set_dock_shape", "dock_ready", "dock_hide", "window_ready", "show_dock_menu", "get_glass"] {
+        for core in ["app_info", "get_dock_mode", "layout_dock", "set_dock_shape", "dock_ready", "dock_startup", "dock_hide", "window_ready", "show_dock_menu", "get_glass"] {
             assert_eq!(route(core), None, "core command {core} would be routed to a module");
         }
         assert_eq!(route("apps_list"), Some(0));

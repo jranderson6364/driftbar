@@ -14,13 +14,24 @@ export function appInfo(): Promise<AppInfo> {
   return invoke<AppInfo>("app_info");
 }
 
+/** A backend mode plus its sequence number (grows with every change). Apply only a seq newer than the last one
+ *  applied (`ModeSync` in dockState.ts): events can reorder, and the snapshot may be older than an event. */
+export type DockSnapshot = { mode: BackendMode; seq: number };
+
 /** Full, pill (or, from T06, hidden), as decided by the foreground window (SPEC #2, #3). */
-export function getDockMode(): Promise<BackendMode> {
-  return invoke<BackendMode>("get_dock_mode");
+export function getDockMode(): Promise<DockSnapshot> {
+  return invoke<DockSnapshot>("get_dock_mode");
 }
 
-export function onDockMode(cb: (mode: BackendMode) => void): Promise<UnlistenFn> {
-  return listen<BackendMode>("dock-mode", (e) => cb(e.payload));
+/** Subscribe BEFORE reading `getDockMode`, so no change is lost in between (T07). */
+export function onDockMode(cb: (snap: DockSnapshot) => void): Promise<UnlistenFn> {
+  return listen<DockSnapshot>("dock-mode", (e) => cb(e.payload));
+}
+
+/** Reports the end of the dock page's startup sequence, ok (`error` null) or failed. Without an ok report within the
+ *  backend's deadline (5 s), or after an error, the backend restores the Windows taskbar (T07, DECISIONS #26). */
+export function dockStartup(error: string | null): Promise<void> {
+  return invoke("dock_startup", { error });
 }
 
 /** Sizes the dock window once to the max dock width (work area minus `margin` per side), `height` tall,

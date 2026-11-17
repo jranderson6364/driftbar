@@ -111,12 +111,159 @@ pub fn takeover_disabled_by_env() -> bool {
     takeover_disabled(std::env::var("DRIFTBAR_NO_TAKEOVER").ok().as_deref())
 }
 
+// --- Dock readiness deadline (T07, DECISIONS #26) ---------------------------------------------------------------
+// The takeover happens in setup(), before the page has run. If the page fails (layoutDock, getGlass, getDockMode...)
+// or never reports in, the user would have neither a taskbar nor a dock. So the backend gives the dock a deadline
+// from launch: a startup error before ready, or no ready by the deadline, restores the taskbar and aborts the
+// takeover for this session. Driftbar keeps running as a plain dock if the page can still show it.
+
+/// How long the dock has to report ready after launch (SPEC #12: the dock is visible ≤ 5 s after the desktop).
+pub const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Startup {
+    /// Launched; the page hasn't reported yet.
+    Waiting,
+    /// The page reported ready in time: the takeover stands.
+    Ready,
+    /// The taskbar was restored (startup error or deadline). Stays so: no re-takeover this session.
+    Restored,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupEvent {
+    /// The page finished its startup sequence (or showed the dock).
+    Ready,
+    /// The page reported a startup error.
+    Error,
+    /// The readiness deadline passed.
+    Deadline,
+}
+
+/// The pure decision: the next state, and whether to restore the taskbar now.
+pub fn startup_step(state: Startup, event: StartupEvent) -> (Startup, bool) {
+    match (state, event) {
+        (Startup::Waiting, StartupEvent::Ready) => (Startup::Ready, false),
+        (Startup::Waiting, StartupEvent::Error | StartupEvent::Deadline) => (Startup::Restored, true),
+        // Once ready, a late error or the deadline changes nothing (the dock is up); once restored, nothing re-takes.
+        (s, _) => (s, false),
+    }
+}
+
+/// Restoring the taskbar, behind a trait so the guard is tested with a fake (never Jason's real taskbar).
+pub trait Takeover {
+    fn restore(&self, why: &str);
+}
+
+/// The real one: logs why and runs [`restore`] (which, under `DRIFTBAR_NO_TAKEOVER=1`, only logs that it skipped).
+pub struct SystemTakeover;
+
+impl Takeover for SystemTakeover {
+    fn restore(&self, why: &str) {
+        log(&format!("startup: {why}; aborting the taskbar takeover for this session (restoring the taskbar; running as a plain dock)"));
+        #[cfg(windows)]
+        restore();
+    }
+}
+
+/// The readiness state behind one lock, so the deadline and a ready report can't both win.
+pub struct StartupGuard<T: Takeover> {
+    state: std::sync::Mutex<Startup>,
+    takeover: T,
+}
+
+impl<T: Takeover> StartupGuard<T> {
+    pub fn new(takeover: T) -> Self {
+        StartupGuard { state: std::sync::Mutex::new(Startup::Waiting), takeover }
+    }
+
+    /// Applies an event; restores (on the caller's thread, after the decision) when the step says so.
+    pub fn on(&self, event: StartupEvent, why: &str) -> Startup {
+        let (next, restore) = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (next, restore) = startup_step(*s, event);
+            *s = next;
+            (next, restore)
+        };
+        if restore {
+            self.takeover.restore(why);
+        }
+        next
+    }
+}
+
+// --- Re-entrant restore (T07 review) ------------------------------------------------------------------------------
+// A restore takes the saved original, then works for up to ~3 s (a 600 ms settle, a config save with a 2 s lock wait).
+// Another restore arriving meanwhile (the exit path while the deadline thread restores) must not see "nothing to do"
+// and let the process exit mid-restore: it waits, bounded, for the one in flight.
+
+/// The longest a second restore waits for the one in flight.
+pub const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    /// This call did the restore.
+    Done,
+    /// Nothing was taken over (or it was already restored).
+    Nothing,
+    /// Another restore was in flight; this call waited until it finished.
+    Waited,
+    /// Another restore was in flight and didn't finish within the wait.
+    TimedOut,
+}
+
+/// One restore at a time; later callers wait for it (bounded) instead of returning early.
+pub struct RestoreGate {
+    in_flight: std::sync::Mutex<bool>,
+    done: std::sync::Condvar,
+}
+
+impl RestoreGate {
+    pub const fn new() -> Self {
+        RestoreGate { in_flight: std::sync::Mutex::new(false), done: std::sync::Condvar::new() }
+    }
+
+    /// `take` runs under the gate's lock (so a concurrent caller sees the restore as in flight before the original is
+    /// gone); `work` runs outside it. Poison-safe: a panic elsewhere must never stop a restore.
+    pub fn run<T>(&self, take: impl FnOnce() -> Option<T>, work: impl FnOnce(T), wait: std::time::Duration) -> RestoreOutcome {
+        let mut busy = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        if *busy {
+            let (guard, timeout) = self.done.wait_timeout_while(busy, wait, |b| *b).unwrap_or_else(|e| e.into_inner());
+            drop(guard);
+            return if timeout.timed_out() { RestoreOutcome::TimedOut } else { RestoreOutcome::Waited };
+        }
+        let Some(t) = take() else { return RestoreOutcome::Nothing };
+        *busy = true;
+        drop(busy);
+        // Clear the flag even if `work` panics, so waiters are released.
+        struct Clear<'a>(&'a RestoreGate);
+        impl Drop for Clear<'_> {
+            fn drop(&mut self) {
+                *self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                self.0.done.notify_all();
+            }
+        }
+        let _clear = Clear(self);
+        work(t);
+        RestoreOutcome::Done
+    }
+}
+
+impl Default for RestoreGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(windows)]
 pub use win::{apply, restore};
 
 #[cfg(windows)]
 mod win {
-    use super::{ConfigRead, Launch, LaunchPlan, Saved, decide_launch, known_from, log, restore_verified, saved_entries, takeover_disabled_by_env};
+    use super::{
+        ConfigRead, Launch, LaunchPlan, RESTORE_WAIT, RestoreGate, RestoreOutcome, Saved, decide_launch, known_from, log, restore_verified, saved_entries,
+        takeover_disabled_by_env,
+    };
     use crate::config;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
@@ -262,12 +409,18 @@ mod win {
     /// Restores the original taskbar. Idempotent; safe from any exit path, including the panic hook.
     /// `takeoverActive` is cleared only once the shell reads back the user's setting with the tray visible.
     pub fn restore() {
-        let Some(orig) = original_guard().take() else {
-            if takeover_disabled_by_env() {
-                log("DRIFTBAR_NO_TAKEOVER=1: restore skipped (nothing was taken over)");
-            }
-            return;
-        };
+        // Re-entrant: a second caller (the exit path while the deadline thread restores) waits for the first.
+        match GATE.run(|| original_guard().take(), restore_original, RESTORE_WAIT) {
+            RestoreOutcome::Nothing if takeover_disabled_by_env() => log("DRIFTBAR_NO_TAKEOVER=1: restore skipped (nothing was taken over)"),
+            RestoreOutcome::Waited => log("restore: waited for the restore already in progress"),
+            RestoreOutcome::TimedOut => log(&format!("restore: the restore in progress didn't finish within {} s; exiting anyway (takeoverActive stays true unless it finishes)", RESTORE_WAIT.as_secs())),
+            _ => {}
+        }
+    }
+
+    static GATE: RestoreGate = RestoreGate::new();
+
+    fn restore_original(orig: bool) {
         RESTORING.store(true, Ordering::SeqCst);
         let hook = SHOW_HOOK.swap(0, Ordering::SeqCst);
         if hook != 0 {
@@ -495,6 +648,165 @@ mod tests {
         }
         for off in [None, Some(""), Some("0"), Some("false"), Some("no")] {
             assert!(!takeover_disabled(off), "{off:?} should keep the takeover");
+        }
+    }
+
+    // --- T07: readiness deadline ---
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct FakeTakeover {
+        restores: AtomicUsize,
+    }
+
+    impl Takeover for &FakeTakeover {
+        fn restore(&self, _why: &str) {
+            self.restores.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn an_error_before_ready_restores() {
+        let fake = FakeTakeover::default();
+        let g = StartupGuard::new(&fake);
+        assert_eq!(g.on(StartupEvent::Error, "layout failed"), Startup::Restored);
+        assert_eq!(fake.restores.load(Ordering::SeqCst), 1);
+        assert_eq!(g.on(StartupEvent::Deadline, "deadline"), Startup::Restored);
+        assert_eq!(fake.restores.load(Ordering::SeqCst), 1, "restored once only");
+    }
+
+    #[test]
+    fn no_ready_by_the_deadline_restores() {
+        let fake = FakeTakeover::default();
+        let g = StartupGuard::new(&fake);
+        assert_eq!(g.on(StartupEvent::Deadline, "deadline"), Startup::Restored);
+        assert_eq!(fake.restores.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn ready_late_but_before_the_deadline_keeps_the_takeover() {
+        let fake = FakeTakeover::default();
+        let g = StartupGuard::new(&fake);
+        assert_eq!(g.on(StartupEvent::Ready, ""), Startup::Ready);
+        assert_eq!(g.on(StartupEvent::Deadline, "deadline"), Startup::Ready);
+        assert_eq!(g.on(StartupEvent::Error, "late error"), Startup::Ready);
+        assert_eq!(g.on(StartupEvent::Ready, ""), Startup::Ready, "dock_ready fires again on every unhide");
+        assert_eq!(fake.restores.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn ready_after_a_restore_stays_restored() {
+        let fake = FakeTakeover::default();
+        let g = StartupGuard::new(&fake);
+        g.on(StartupEvent::Deadline, "deadline");
+        assert_eq!(g.on(StartupEvent::Ready, ""), Startup::Restored, "no re-takeover");
+        assert_eq!(fake.restores.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_deadline_and_ready_racing_decide_exactly_once() {
+        for _ in 0..200 {
+            let fake = FakeTakeover::default();
+            let g = StartupGuard::new(&fake);
+            let (a, b) = std::thread::scope(|s| {
+                let a = s.spawn(|| g.on(StartupEvent::Ready, ""));
+                let b = s.spawn(|| g.on(StartupEvent::Deadline, "deadline"));
+                (a.join().unwrap(), b.join().unwrap())
+            });
+            let restores = fake.restores.load(Ordering::SeqCst);
+            // Either ready won (no restore, both see Ready) or the deadline won (one restore, both see Restored).
+            assert!((a, b, restores) == (Startup::Ready, Startup::Ready, 0) || (a, b, restores) == (Startup::Restored, Startup::Restored, 1), "{a:?} {b:?} {restores}");
+        }
+    }
+
+    // --- T07 review: re-entrant restore (a fake restore: the saved original is a local Mutex) ---
+
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_second_restore_waits_for_the_one_in_flight() {
+        let gate = RestoreGate::new();
+        let original = Mutex::new(Some(false));
+        let finished = AtomicBool::new(false);
+        let started = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                gate.run(
+                    || original.lock().unwrap().take(),
+                    |_| {
+                        started.store(true, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(400)); // the 600 ms settle + save, shortened
+                        finished.store(true, Ordering::SeqCst);
+                    },
+                    RESTORE_WAIT,
+                )
+            });
+            while !started.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            // The exit path: the original is already taken, but it must not return before the restore is done.
+            let second = gate.run(|| original.lock().unwrap().take(), |_| panic!("restored twice"), RESTORE_WAIT);
+            assert_eq!(second, RestoreOutcome::Waited);
+            assert!(finished.load(Ordering::SeqCst), "returned while the first restore was still running");
+            assert_eq!(first.join().unwrap(), RestoreOutcome::Done);
+        });
+        // Afterwards: nothing left to restore, no wait.
+        assert_eq!(gate.run(|| original.lock().unwrap().take(), |_| panic!("restored twice"), RESTORE_WAIT), RestoreOutcome::Nothing);
+    }
+
+    #[test]
+    fn the_wait_is_bounded() {
+        let gate = RestoreGate::new();
+        let started = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                gate.run(
+                    || Some(true),
+                    |_| {
+                        started.store(true, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(600));
+                    },
+                    RESTORE_WAIT,
+                )
+            });
+            while !started.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            let t = Instant::now();
+            assert_eq!(gate.run(|| Some(true), |_| panic!("restored twice"), Duration::from_millis(100)), RestoreOutcome::TimedOut);
+            assert!(t.elapsed() < Duration::from_millis(500));
+        });
+    }
+
+    #[test]
+    fn a_panicking_restore_still_releases_waiters() {
+        let gate = RestoreGate::new();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gate.run(|| Some(()), |_| panic!("boom"), RESTORE_WAIT)));
+        assert!(r.is_err());
+        // Not stuck "in flight": the next call runs (and finds work) instead of waiting out the timeout.
+        let t = Instant::now();
+        assert_eq!(gate.run(|| Some(()), |_| {}, RESTORE_WAIT), RestoreOutcome::Done);
+        assert!(t.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn nothing_taken_over_returns_at_once() {
+        let gate = RestoreGate::new();
+        assert_eq!(gate.run(|| None::<bool>, |_| panic!("nothing to restore"), RESTORE_WAIT), RestoreOutcome::Nothing);
+    }
+
+    #[test]
+    fn startup_step_table() {
+        use StartupEvent::*;
+        assert_eq!(startup_step(Startup::Waiting, Ready), (Startup::Ready, false));
+        assert_eq!(startup_step(Startup::Waiting, Error), (Startup::Restored, true));
+        assert_eq!(startup_step(Startup::Waiting, Deadline), (Startup::Restored, true));
+        for e in [Ready, Error, Deadline] {
+            assert_eq!(startup_step(Startup::Ready, e), (Startup::Ready, false));
+            assert_eq!(startup_step(Startup::Restored, e), (Startup::Restored, false));
         }
     }
 

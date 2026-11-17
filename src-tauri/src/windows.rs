@@ -64,6 +64,8 @@ const SHELL_CLASSES: &[&str] = &[
 const DESKTOP_CLASSES: &[&str] = &["Progman", "WorkerW"];
 /// How far inside the monitor edge a maximized window may stop and still count as covering it.
 const MAX_GAP: i32 = 8;
+/// How far inside each monitor edge a window may stop and still "fill" it for the fullscreen check (T07).
+const FULLSCREEN_SLACK: i32 = 2;
 
 /// `SHQueryUserNotificationState` values that mean "a fullscreen app is in front": QUNS_BUSY (2),
 /// QUNS_RUNNING_D3D_FULL_SCREEN (3), QUNS_PRESENTATION_MODE (4).
@@ -76,7 +78,7 @@ pub fn quns_is_fullscreen(state: i32) -> bool {
 /// this on every move of the foreground window.
 ///
 /// Fullscreen needs all of: the primary monitor; not minimized; a rect that contains the whole monitor (taskbar area
-/// included, no `MAX_GAP` slack); **the shell's fullscreen signal, always** (style alone is never enough: under the
+/// included, no `MAX_GAP` slack, only `FULLSCREEN_SLACK` = 2 px per edge for Chrome's transient 1 px-short rect); **the shell's fullscreen signal, always** (style alone is never enough: under the
 /// takeover the work area equals the monitor, so frameless apps that "maximize" themselves, such as Electron, WPF
 /// `WindowStyle=None` or Qt, fill it during normal use); and, for a maximized window, also a borderless style.
 /// - Chrome entering fullscreen from a maximized window keeps `WS_MAXIMIZE` (`IsZoomed` stays true; measured live:
@@ -94,7 +96,16 @@ pub fn classify(f: &Facts, shell_says_fullscreen: impl FnOnce() -> bool) -> Fore
     if SHELL_CLASSES.contains(&f.class) {
         return Foreground::Shell;
     }
-    let fills_monitor = f.monitor_primary && !f.is_iconic && f.rect.contains(&f.monitor);
+    // FULLSCREEN_SLACK: Chrome in fullscreen reported its rect 1 px short of the monitor once, right after getting
+    // focus back from the search panel (measured live in T07: bottom 1799 on an 1800 px monitor). The shell signal is
+    // still required, so the slack only decides whether the signal is asked.
+    let slack = Rect {
+        left: f.monitor.left + FULLSCREEN_SLACK,
+        top: f.monitor.top + FULLSCREEN_SLACK,
+        right: f.monitor.right - FULLSCREEN_SLACK,
+        bottom: f.monitor.bottom - FULLSCREEN_SLACK,
+    };
+    let fills_monitor = f.monitor_primary && !f.is_iconic && f.rect.contains(&slack);
     let fullscreen = fills_monitor && (!f.is_zoomed || f.borderless) && shell_says_fullscreen();
     if fullscreen {
         return Foreground::Fullscreen { on_primary: f.monitor_primary };
@@ -408,6 +419,35 @@ mod tests {
         // The global shell signal isn't asked on the secondary monitor; the window is an App there (dock stays full).
         let f = Facts { monitor: SECOND, monitor_primary: false, ..facts("Chrome_WidgetWin_1", false, false, true, SECOND) };
         assert_eq!(no_quns(&f), Foreground::App { on_primary: false, covers_monitor: true });
+    }
+
+    #[test]
+    fn fullscreen_chrome_reporting_1px_short_is_still_fullscreen() {
+        // Measured live (T07): after Esc on the search panel over fullscreen Chrome, one LOCATIONCHANGE read
+        // style 0x170b0000 (zoomed, borderless), rect bottom 1799 on the 2880x1800 primary. It must not become the pill.
+        let mon = Rect { left: 0, top: 0, right: 2880, bottom: 1800 };
+        let short = Rect { left: 0, top: 0, right: 2880, bottom: 1799 };
+        let f = Facts { monitor: mon, ..facts("Chrome_WidgetWin_1", true, false, true, short) };
+        assert_eq!(classify(&f, || quns_is_fullscreen(2)), FULL_PRIMARY);
+        // The shell signal is still required: without it, the same rect is the pill.
+        assert_eq!(classify(&f, || quns_is_fullscreen(5)), PILL);
+        // Not zoomed (F11 from a restored window), 2 px short on every side: still fullscreen with the signal.
+        let two = Rect { left: 2, top: 2, right: 2878, bottom: 1798 };
+        assert_eq!(classify(&Facts { monitor: mon, ..facts("Chrome_WidgetWin_1", false, false, true, two) }, || quns_is_fullscreen(2)), FULL_PRIMARY);
+        // 3 px short is beyond the slack: the signal isn't even asked.
+        let three = Rect { left: 0, top: 0, right: 2880, bottom: 1797 };
+        assert_eq!(no_quns(&Facts { monitor: mon, ..facts("Chrome_WidgetWin_1", false, false, true, three) }), Foreground::App { on_primary: true, covers_monitor: false });
+    }
+
+    #[test]
+    fn a_maximized_normal_window_is_still_the_pill_with_the_slack() {
+        // A framed maximized window is never fullscreen (it keeps its resize frame), whatever the shell says.
+        let f = facts("Notepad", true, false, false, MAXED);
+        assert_eq!(classify(&f, || quns_is_fullscreen(2)), PILL);
+        assert_eq!(no_quns(&f), PILL);
+        // ...including one that stops 1 px short (Chrome over an auto-hide taskbar).
+        let gap = Rect { left: -8, top: -8, right: 1928, bottom: 1079 };
+        assert_eq!(classify(&facts("Chrome_WidgetWin_1", true, false, false, gap), || quns_is_fullscreen(2)), PILL);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! The global hotkey (SPEC #2, #6; default Alt+Space, DECISIONS #11, config key `hotkey`). **Owned by T04.**
 //!
 //! The global-shortcut plugin is built here ([`plugin`]) and registered by lib.rs; [`init`] registers the
-//! shortcut. A press toggles the search panel and force-expands the dock (T06's `dock_state::force_expand`).
+//! shortcut. A press toggles the search panel; the press that opens it also force-expands the dock (T06's
+//! `dock_state::force_expand`), released again when the panel is dismissed (`crate::watch_panel_dismissal`, T07).
 //! The config key is only read, never written: a missing or unparsable value falls back to Alt+Space (logged).
 //! If registration fails (another app owns the shortcut, e.g. PowerToys Run), the error is logged and
 //! `hotkey_get` returns null; the dock's search button still works.
@@ -40,11 +41,29 @@ pub fn plugin() -> TauriPlugin<Wry> {
             // Windows reports both Pressed and Released; act once per press.
             if event.state() == ShortcutState::Pressed {
                 let t0 = Instant::now();
+                let open = panel_open(app);
+                if !opening_forces(open) {
+                    // The press that closes the panel: no new force; the panel watcher releases it on the hide.
+                    crate::search::toggle_from_hotkey(app, t0);
+                    return;
+                }
                 crate::dock_state::force_expand(app);
                 crate::search::toggle_from_hotkey(app, t0);
+                // Releases the force when the panel is dismissed (by any path), or at once if it never shows (T07).
+                crate::watch_panel_dismissal(app);
             }
         })
         .build()
+}
+
+fn panel_open(app: &AppHandle) -> bool {
+    use tauri::Manager;
+    app.get_webview_window("search").and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
+/// A press force-expands the dock only when it opens the panel (T07: a closing press must not start a new force).
+fn opening_forces(panel_open: bool) -> bool {
+    !panel_open
 }
 
 pub fn init(app: &AppHandle) {
@@ -103,6 +122,12 @@ mod tests {
             assert_eq!(text, DEFAULT, "{bad}");
             assert!(note.is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_the_opening_press_forces_the_dock() {
+        assert!(opening_forces(false));
+        assert!(!opening_forces(true));
     }
 
     #[test]
