@@ -24,3 +24,5 @@ Only the Lead edits this file. Updated: 2026-11-16
 |---|---|---|---|
 
 ## Blocked on Jason
+- Approve docs/SPEC.md (gate S) and pick the default hotkey: Win+Space (VISION) or Alt+Space (DECISIONS #7).
+- Install the Tauri toolchain (Operator or Jason): Rust via rustup (`winget install Rustlang.Rustup`) and Visual Studio 2022 Build Tools with the "Desktop development with C++" workload. Not installed on this PC as of 2026-11-16; phase K can't start without them.
