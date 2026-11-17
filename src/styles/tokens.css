@@ -36,6 +36,9 @@
   --icon: 32px;
   --icon-hit: 40px;
   --icon-gap: 8px;
+  --run-dot: 4px; /* running-app dot under an icon (STYLE "Running indicator") */
+  --run-gap: 4px;
+  --run-bar-w: 12px; /* foreground app: a bar instead of a dot */
   --status-icon: 18px; /* Wi-Fi, volume, battery glyphs (T05 request) */
   --btn: 28px;
   --btn-search: 32px;
