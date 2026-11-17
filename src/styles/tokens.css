@@ -79,3 +79,21 @@
     --hover-scale: 1;
   }
 }
+
+/* CSS-glass fallback (no native blur: Transparency effects off, or accent color on Start/taskbar on;
+   DECISIONS #20/#21). STYLE.md legibility guard: without blur, the clear Halo tint is unreadable over white
+   pages, so the surface gets a much stronger tint. Applied when the dock sets data-glass="css" on <html>. */
+:root[data-glass="css"] {
+  --glass-top: rgba(255, 255, 255, 0.86);
+  --glass-bottom: rgba(246, 247, 250, 0.78);
+  --rim: rgba(255, 255, 255, 0.95);
+  --rim-inner: rgba(255, 255, 255, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-glass="css"] {
+    --glass-top: rgba(28, 30, 38, 0.84);
+    --glass-bottom: rgba(18, 20, 26, 0.76);
+    --rim: rgba(255, 255, 255, 0.32);
+    --rim-inner: rgba(255, 255, 255, 0.22);
+  }
+}

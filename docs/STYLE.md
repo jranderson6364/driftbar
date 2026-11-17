@@ -17,10 +17,12 @@ Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) ar
 | `--separator` | `rgba(0,0,0,.14)` | `rgba(255,255,255,.25)` | 1 px dividers |
 | `--control` | `rgba(0,0,0,.07)` | `rgba(255,255,255,.14)` | Round button fill (media, search) |
 | `--hover` | `rgba(255,255,255,.35)` | `rgba(255,255,255,.18)` | Circular hover highlight behind an icon |
-| `--shadow` | `0 8px 28px rgba(0,0,0,.12)` | `0 8px 28px rgba(0,0,0,.35)` | The only shadow, under the dock and pill |
+| `--shadow` | `0 8px 28px rgba(0,0,0,.12)` | `0 8px 28px rgba(0,0,0,.35)` | **Not used on the dock:** the window is clipped to the capsule, so an outer shadow is cut off (T01). Reserved for the search panel |
 | `--ok` | `#1f9d57` | `#34c46c` | Charging, connected, "playing" |
 | `--warn` | `#c27c0e` | `#f5b544` | Battery < 20% |
 | `--bad` | `#c9372c` | `#ff6b5e` | Battery < 10%, no network |
+
+**CSS-glass fallback** (no native blur): `:root[data-glass="css"]` in tokens.css raises the tint to 0.76–0.86 so text stays readable over white. The dock sets `data-glass` from the backend's glass choice.
 
 **Legibility guard:** clear glass over a busy wallpaper can make the text unreadable. If the contrast of `--text` against the sampled wallpaper behind the dock is below 4.5:1, raise the glass tint (`--glass-top`/`--glass-bottom` +0.15) rather than changing the text color. Text legibility always wins over transparency.
 
