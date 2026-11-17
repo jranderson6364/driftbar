@@ -18,7 +18,7 @@ Only the Lead edits this file. Updated: 2026-11-16
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
 |---|---|---|---|---|---|
-| T01 slice (riskiest-assumption spike) | Claude Code builder `t01-slice` (local_2c283f90) | `claude/feat-t01-2f4c37` (handoff at b6d33dc) | see tasks/T01-slice.md | final fix (default glass = CSS) in progress | Takeover, pill, CPU pass. RAM passes with `--disable-gpu` (82.5 MB). Blur blocked by this PC (DWM renders none; old Intel driver?). 60 fps recording still pending |
+| T01 slice (riskiest-assumption spike) | Claude Code builder `t01-slice` (local_2c283f90) | `claude/feat-t01-2f4c37` (at 4fbd7d9) | see tasks/T01-slice.md | **ready to merge** (4fbd7d9): review fixes in; squash test-merge onto main passes `npm test` (13 + 22) and `npm run check` | Takeover, pill, CPU pass. RAM passes with `--disable-gpu` (82.5 MB). Blur blocked by this PC (DWM renders none; old Intel driver?). 60 fps recording still pending |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
@@ -26,4 +26,6 @@ Only the Lead edits this file. Updated: 2026-11-16
 
 ## Blocked on Jason
 - **Next (Jason chose driver first):** update the Intel Iris Xe graphics driver (current 30.0.101.1368, Jan 2022), reboot, then check that the Start menu shows blur. T01 merge waits for the blur re-test.
+- Say "merge T01" (held for the driver check, per Jason).
 - 60 fps reveal recording (after T01 merges).
+- After the driver install + restart: `scripts\glass-check.ps1` (works once T01 is merged). Also try Power mode = Balanced (currently Best power efficiency).
