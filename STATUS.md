@@ -18,10 +18,12 @@ Only the Lead edits this file. Updated: 2026-11-16
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
 |---|---|---|---|---|---|
-| T01 slice (riskiest-assumption spike) | Claude Code builder `t01-slice` (local_2c283f90) | `claude/feat-t01-2f4c37` (handoff at b6d33dc) | see tasks/T01-slice.md | in progress: takeover and pill verified; **RAM 363 MB vs < 150 target** (WebView2 GPU process 284 MB); glass: native blur ignores the capsule. Next: capsule-blur spike B (3 h), fallback A, plus a `--disable-gpu` 10-min run; waiting for Jason's go in the T01 session | Measured on a release build, including WebView2 children. The 60 fps recording needs Jason or the Operator |
+| T01 slice (riskiest-assumption spike) | Claude Code builder `t01-slice` (local_2c283f90) | `claude/feat-t01-2f4c37` (handoff at b6d33dc) | see tasks/T01-slice.md | final fix (default glass = CSS) in progress | Takeover, pill, CPU pass. RAM passes with `--disable-gpu` (82.5 MB). Blur blocked by this PC (DWM renders none; old Intel driver?). 60 fps recording still pending |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
 |---|---|---|---|
 
 ## Blocked on Jason
+- Optional, unblocks blur: update the Intel Iris Xe graphics driver (current 30.0.101.1368, Jan 2022), then check that the Start menu shows blur.
+- 60 fps reveal recording (after T01 merges).
