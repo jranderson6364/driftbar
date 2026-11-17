@@ -22,6 +22,10 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 # A second launch must exit before it touches config.json or the taskbar.
 tauri-plugin-single-instance = "2"
+# Wave 2/3 plugins, added by T02 so no task edits the manifests: the hotkey (T04) and start at sign-in (T06).
+# Desktop-only crates, but this app only targets Windows.
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-autostart = "2.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -29,6 +33,7 @@ serde_json = "1"
 # clash with our own `windows` module. Same version Tauri already pulls in (no second compile).
 [target.'cfg(windows)'.dependencies]
 win32 = { package = "windows", version = "0.62", features = [
+  # T01: taskbar takeover, foreground watcher, glass / backdrop
   "Foundation_Numerics",
   "System",
   "UI_Composition",
@@ -45,8 +50,51 @@ win32 = { package = "windows", version = "0.62", features = [
   "Win32_UI_Accessibility",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
+  # T02 for wave 2/3. Most are type-checked by a probe in the owning stub's tests. Added ahead, not probed:
+  # Storage, Com_StructuredStorage, System_Variant, ProcessStatus, Shell_Common, FunctionDiscovery, System_Ole.
+  # WinRT basics: async results, collections, Store apps (T03), media (T05)
+  "Foundation",
+  "Foundation_Collections",
+  "ApplicationModel",
+  "ApplicationModel_Core",
+  "Management_Deployment",
+  "Media_Control",
+  "Storage",
+  "Storage_Streams",
+  # app index, icons, AUMIDs (T03)
+  "Win32_Graphics_Imaging",
+  "Win32_Storage_EnhancedStorage",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_System_ProcessStatus",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
+  # status: volume, Wi-Fi, battery (T05)
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_NetworkManagement_WiFi",
+  "Win32_System_Power",
+  "Win32_System_SystemServices",
+  # power actions (T04)
+  "Win32_Security",
+  "Win32_System_Shutdown",
+  # file search via the Windows Search index (T04)
+  "Win32_System_Ole",
+  "Win32_System_Search",
+  # hotkey / flyout keystrokes (T04, T05)
+  "Win32_UI_Input_KeyboardAndMouse",
 ] }
 windows-numerics = "0.3"
+# `#[implement]` (COM callbacks: volume, device changes) expands to `::windows_core` paths, so it must be a
+# direct dependency because the windows crate is renamed to win32 here.
+windows-core = "0.62"
+# WinRT async (`IAsyncOperation::join`) and collection iteration live in these crates on windows 0.62.
+# Same versions the windows crate already uses (no second compile).
+windows-future = "0.3"
+windows-collections = "0.3"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -7,7 +7,11 @@
 //! `scripts/restore-taskbar.ps1` reads the same two keys.
 
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+
+// The config file lives in config.rs now (one process-wide lock). Re-exported so `taskbar::log` keeps working.
+#[cfg(test)]
+pub use crate::config::{read_config, save_config};
+pub use crate::config::{ConfigRead, log};
 
 pub const KEY_ORIGINAL: &str = "originalTaskbarAutoHide";
 pub const KEY_ACTIVE: &str = "takeoverActive";
@@ -71,7 +75,8 @@ pub fn read_saved(config: &Value) -> Known {
     }
 }
 
-/// Sets the two takeover keys, keeping every other key in the file.
+/// Sets the two takeover keys on an in-memory config, keeping every other key (tests; the app uses `saved_entries`).
+#[cfg(test)]
 pub fn write_saved(config: &mut Value, s: Saved) {
     if !config.is_object() {
         *config = json!({});
@@ -80,27 +85,6 @@ pub fn write_saved(config: &mut Value, s: Saved) {
     obj.entry("version").or_insert(json!(1));
     obj.insert(KEY_ORIGINAL.into(), json!(s.original_auto_hide));
     obj.insert(KEY_ACTIVE.into(), json!(s.active));
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConfigRead {
-    Missing,
-    Parsed(Value),
-    /// Present but empty, not valid JSON, not an object, or unreadable.
-    Unparseable(String),
-}
-
-/// Reads config.json, telling "missing" apart from "corrupt". Tolerates a UTF-8 BOM (PowerShell 5.1 writes one).
-pub fn read_config(path: &Path) -> ConfigRead {
-    match std::fs::read_to_string(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ConfigRead::Missing,
-        Err(e) => ConfigRead::Unparseable(e.to_string()),
-        Ok(text) => match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
-            Ok(v) if v.is_object() => ConfigRead::Parsed(v),
-            Ok(_) => ConfigRead::Unparseable("not a JSON object".into()),
-            Err(e) => ConfigRead::Unparseable(e.to_string()),
-        },
-    }
 }
 
 /// What the takeover knows from a config read.
@@ -112,45 +96,19 @@ pub fn known_from(read: &ConfigRead) -> Known {
     }
 }
 
-/// Copies an unreadable config.json to config.json.bad (overwriting an older .bad) so nothing is lost.
-pub fn back_up_bad(path: &Path) -> std::io::Result<PathBuf> {
-    let bad = path.with_extension("json.bad");
-    std::fs::copy(path, &bad)?;
-    Ok(bad)
+/// The two takeover keys, written together in one atomic config write.
+pub fn saved_entries(s: Saved) -> [(&'static str, Value); 2] {
+    [(KEY_ORIGINAL, json!(s.original_auto_hide)), (KEY_ACTIVE, json!(s.active))]
 }
 
-/// Atomic, durable save: write a temp file, flush it to disk, then rename over the old one.
-pub fn save_config(path: &Path, config: &Value) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(serde_json::to_string_pretty(config)?.as_bytes())?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)
+/// `DRIFTBAR_NO_TAKEOVER=1` (or `true`/`yes`): run as a plain dock and never touch the taskbar, not even
+/// the crash-recovery restore. Builders test with it so Jason's real taskbar is never taken over.
+pub fn takeover_disabled(env: Option<&str>) -> bool {
+    matches!(env.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "yes"))
 }
 
-pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Driftbar")
-}
-
-pub fn config_path() -> PathBuf {
-    data_dir().join("config.json")
-}
-
-/// Appends a timestamped line to %APPDATA%\Driftbar\debug.log (takeover events, for the kill tests).
-pub fn log(line: &str) {
-    use std::io::Write;
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let dir = data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("debug.log")) {
-        let _ = writeln!(f, "{} {}", win::local_time(ms), line);
-    }
+pub fn takeover_disabled_by_env() -> bool {
+    takeover_disabled(std::env::var("DRIFTBAR_NO_TAKEOVER").ok().as_deref())
 }
 
 #[cfg(windows)]
@@ -158,13 +116,13 @@ pub use win::{apply, restore};
 
 #[cfg(windows)]
 mod win {
-    use super::{ConfigRead, Launch, LaunchPlan, Saved, back_up_bad, config_path, decide_launch, known_from, log, read_config, restore_verified, save_config, write_saved};
+    use super::{ConfigRead, Launch, LaunchPlan, Saved, decide_launch, known_from, log, restore_verified, saved_entries, takeover_disabled_by_env};
+    use crate::config;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
     use std::time::Duration;
     use win32::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use win32::Win32::System::LibraryLoader::GetModuleHandleW;
-    use win32::Win32::System::SystemInformation::GetLocalTime;
     use win32::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
     use win32::Win32::UI::Shell::{ABM_GETSTATE, ABM_SETSTATE, APPBARDATA, SHAppBarMessage};
     use win32::Win32::UI::WindowsAndMessaging::{
@@ -190,11 +148,6 @@ mod win {
     static REHIDE_SECOND: AtomicU64 = AtomicU64::new(0);
     static REHIDE_COUNT: AtomicU32 = AtomicU32::new(0);
     static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
-
-    pub fn local_time(_ms: u128) -> String {
-        let t = unsafe { GetLocalTime() };
-        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds)
-    }
 
     fn primary_tray() -> HWND {
         unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.unwrap_or_default()
@@ -250,22 +203,26 @@ mod win {
         ORIGINAL.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Writes the two takeover keys in one atomic save, keeping every other key (config.rs). An unreadable file
+    /// is never overwritten (config.rs keeps a .bad copy and fails); apply() already refuses to take over then.
     fn save(s: Saved) -> std::io::Result<()> {
-        let path = config_path();
-        // Keep every other key when the file parses; start fresh when it's missing. (An unreadable file never
-        // gets here at launch: apply() refuses to take over and backs it up first.)
-        let mut cfg = match read_config(&path) {
-            ConfigRead::Parsed(v) => v,
-            _ => serde_json::json!({}),
-        };
-        write_saved(&mut cfg, s);
-        save_config(&path, &cfg)
+        config::set_many(&saved_entries(s))
+    }
+
+    /// The restore path's save: bounded wait on the config lock, because the panic hook can run while the
+    /// panicking thread holds it. Failing is safe: takeoverActive stays true and the next launch restores.
+    fn save_on_exit(s: Saved) -> std::io::Result<()> {
+        config::try_set_many(&saved_entries(s), Duration::from_secs(2))
     }
 
     /// Takes over the taskbar. Call once at startup.
     pub fn apply() {
-        let path = config_path();
-        let read = read_config(&path);
+        if takeover_disabled_by_env() {
+            log("DRIFTBAR_NO_TAKEOVER=1: taskbar takeover skipped (no crash-recovery restore either; the taskbar is untouched)");
+            return;
+        }
+        let path = config::config_path();
+        let read = config::read();
         let known = known_from(&read);
         let LaunchPlan { restore_first, original } = match decide_launch(known, get_auto_hide()) {
             Launch::TakeOver(plan) => plan,
@@ -274,7 +231,7 @@ mod win {
                     ConfigRead::Unparseable(e) => format!("config.json is unreadable ({e})"),
                     _ => "config.json has malformed takeover keys".to_string(),
                 };
-                let backup = back_up_bad(&path).map(|p| p.display().to_string()).unwrap_or_else(|e| format!("backup failed: {e}"));
+                let backup = config::back_up_bad(&path).map(|p| p.display().to_string()).unwrap_or_else(|e| format!("backup failed: {e}"));
                 show_all_trays(); // harmless, and brings back a tray a crashed run may have hidden
                 log(&format!(
                     "WARNING: {why}; NOT taking over the taskbar (running as a plain dock). Copy kept: {backup}. Auto-hide left as is. \
@@ -305,7 +262,12 @@ mod win {
     /// Restores the original taskbar. Idempotent; safe from any exit path, including the panic hook.
     /// `takeoverActive` is cleared only once the shell reads back the user's setting with the tray visible.
     pub fn restore() {
-        let Some(orig) = original_guard().take() else { return };
+        let Some(orig) = original_guard().take() else {
+            if takeover_disabled_by_env() {
+                log("DRIFTBAR_NO_TAKEOVER=1: restore skipped (nothing was taken over)");
+            }
+            return;
+        };
         RESTORING.store(true, Ordering::SeqCst);
         let hook = SHOW_HOOK.swap(0, Ordering::SeqCst);
         if hook != 0 {
@@ -321,7 +283,7 @@ mod win {
         let visible = found && unsafe { IsWindowVisible(tray) }.as_bool();
         let now = get_auto_hide();
         if restore_verified(found, visible, now, orig) {
-            match save(Saved { original_auto_hide: orig, active: false }) {
+            match save_on_exit(Saved { original_auto_hide: orig, active: false }) {
                 Ok(()) => log(&format!("restored: auto-hide={now}, tray visible={visible}")),
                 Err(e) => log(&format!("restored (auto-hide={now}, tray visible) but saving takeoverActive=false failed ({e}); next launch will restore again")),
             }
@@ -447,12 +409,7 @@ mod tests {
         Launch::TakeOver(LaunchPlan { restore_first, original })
     }
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("driftbar-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::config::tests::temp_dir;
 
     #[test]
     fn first_launch_saves_current_state_as_original() {
@@ -504,18 +461,6 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_config_is_backed_up_untouched() {
-        let dir = temp_dir("bad");
-        let p = dir.join("config.json");
-        std::fs::write(&p, "{not json").unwrap();
-        let bad = back_up_bad(&p).unwrap();
-        assert_eq!(bad, dir.join("config.json.bad"));
-        assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{not json");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{not json");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn restore_is_only_marked_done_when_the_shell_reads_back() {
         assert!(restore_verified(true, true, true, true));
         assert!(restore_verified(true, true, false, false));
@@ -540,6 +485,33 @@ mod tests {
         assert_eq!(read_saved(&back), Known::Saved(Saved { original_auto_hide: true, active: true }));
         assert_eq!(back["hotkey"], "Alt+Space");
         assert!(!path.with_extension("json.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_takeover_switch() {
+        for on in ["1", "true", "TRUE", " yes "] {
+            assert!(takeover_disabled(Some(on)), "{on:?} should disable the takeover");
+        }
+        for off in [None, Some(""), Some("0"), Some("false"), Some("no")] {
+            assert!(!takeover_disabled(off), "{off:?} should keep the takeover");
+        }
+    }
+
+    #[test]
+    fn takeover_keys_are_written_together_and_read_back() {
+        let dir = temp_dir("entries");
+        let path = dir.join("config.json");
+        std::fs::write(&path, "{\"version\":1,\"pins\":[]}").unwrap();
+        let s = Saved { original_auto_hide: true, active: true };
+        let ConfigRead::Parsed(mut cfg) = read_config(&path) else { panic!("should parse") };
+        for (k, v) in saved_entries(s) {
+            cfg[k] = v;
+        }
+        save_config(&path, &cfg).unwrap();
+        let ConfigRead::Parsed(back) = read_config(&path) else { panic!("should parse") };
+        assert_eq!(read_saved(&back), Known::Saved(s));
+        assert_eq!(back["pins"], json!([]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

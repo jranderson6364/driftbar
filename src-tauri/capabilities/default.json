@@ -1,13 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the dock and search windows",
+  "description": "Capability for the dock and search windows. App commands need no entry (no AppManifest in build.rs); plugin permissions for wave 2/3 are pre-added by T02.",
   "windows": [
     "dock",
     "search"
   ],
   "permissions": [
     "core:default",
-    "opener:default"
+    "opener:default",
+    "autostart:default",
+    "global-shortcut:allow-is-registered",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister"
   ]
 }
