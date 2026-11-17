@@ -1,16 +1,264 @@
 <script lang="ts">
-  // Dock slot: pins, divider, open apps (SPEC #4, #5). Owned by T03. Stub from T02: renders nothing yet (no DOM node, so the dock's flex gap
-  // and look are unchanged). Fill it in with the calls from $lib/ipc/apps.ts. Keep a fixed width per STYLE
-  // where the task says so; the dock re-measures itself (ResizeObserver in +page.svelte), so any width works.
+  // Dock slot: pins, divider, open apps (SPEC #4, #5; DECISIONS #6; STYLE "App icons", "Running indicator").
+  // Owned by T03. Click: launch / focus the most recent window / minimize it if it's in front. Hover: the
+  // app's windows by title (a native tooltip; the dock window is clipped to the capsule, so nothing drawn in
+  // the page can show above it). Right-click: the native app menu (windows, pin/unpin, quit). Drag a pin to
+  // reorder (saved to config).
   import { onMount } from "svelte";
-  import { appsList } from "$lib/ipc/apps";
-  import { windowReady } from "$lib/ipc";
+  import {
+    appsLaunch,
+    appsMenu,
+    appsPins,
+    appsSetPins,
+    clickAction,
+    dockItems,
+    DRAG_THRESHOLD_PX,
+    dragEnd,
+    dropIndex,
+    iconUrl,
+    indicator,
+    movePin,
+    onAppsChanged,
+    onWindowListChanged,
+    tooltipText,
+    windowListFocus,
+    windowListGet,
+    windowListMinimize,
+    type AppEntry,
+    type AppWindows,
+    type DockItem,
+  } from "$lib/ipc/apps";
 
-  // T02 seam check (remove in T03): proves a module-prefixed command routes through lib.rs end to end.
-  onMount(() => {
-    appsList().then(
-      (apps) => void windowReady(`dock (apps_list routed: ${apps.length} apps)`),
-      (e) => void windowReady(`dock (apps_list FAILED: ${e})`),
-    );
+  let pins = $state<AppEntry[]>([]);
+  let groups = $state<AppWindows[]>([]);
+  let icons = $state<Record<string, string | null>>({});
+  const view = $derived(dockItems(pins, groups));
+
+  // Load each icon once (blob: URLs, cached in ipc/apps.ts).
+  $effect(() => {
+    for (const item of [...view.pinned, ...view.running]) {
+      const path = item.iconPath;
+      if (path && !(path in icons)) {
+        icons[path] = null;
+        void iconUrl(path).then((url) => (icons[path] = url));
+      }
+    }
   });
+
+  onMount(() => {
+    let alive = true;
+    const unlisten: Array<() => void> = [];
+    const loadPins = () => appsPins().then((p) => alive && !drag && (pins = p), (e) => console.error("apps_pins", e));
+    void loadPins();
+    void windowListGet().then((g) => alive && (groups = g), (e) => console.error("window_list_get", e));
+    void onAppsChanged(() => void loadPins()).then((u) => (alive ? unlisten.push(u) : u()));
+    void onWindowListChanged((g) => (groups = g)).then((u) => (alive ? unlisten.push(u) : u()));
+    return () => {
+      alive = false;
+      unlisten.forEach((u) => u());
+    };
+  });
+
+  async function activate(item: DockItem) {
+    // Decide on a fresh list (the backend re-reads the foreground), not on the last event: a missed
+    // foreground event must never turn "focus" into "minimize".
+    let group = item.group;
+    try {
+      const fresh = await windowListGet();
+      groups = fresh;
+      group = fresh.find((g) => g.appId === item.id && g.windows.length > 0) ?? null;
+    } catch (e) {
+      console.error("window_list_get", e);
+    }
+    const action = clickAction(group);
+    try {
+      if (action.kind === "launch") await appsLaunch(item.id);
+      else if (action.kind === "focus") await windowListFocus(action.hwnd);
+      else await windowListMinimize(action.hwnd);
+    } catch (e) {
+      console.error(`${action.kind} ${item.name}`, e);
+    }
+  }
+
+  async function openMenu(e: MouseEvent, item: DockItem) {
+    e.preventDefault();
+    e.stopPropagation(); // not the dock's own menu as well
+    const surface = (e.currentTarget as HTMLElement).closest(".surface");
+    try {
+      await appsMenu(item.id); // resolves when the native menu closes
+    } catch (err) {
+      console.error("apps_menu", err);
+    }
+    // The modal menu swallows pointerleave. If the pointer is elsewhere now, let the dock start its collapse
+    // delay, as +page.svelte does after its own menu.
+    if (surface && !surface.matches(":hover")) surface.dispatchEvent(new PointerEvent("pointerleave"));
+  }
+
+  // Drag to reorder pins: a press that moves past the threshold becomes a drag (pointer capture); the order
+  // updates live and is saved on release. The click that follows a drag is swallowed.
+  type Drag = { pointerId: number; startX: number; from: number; centers: number[]; ids: string[]; start: AppEntry[]; active: boolean; at: number };
+  let drag: Drag | null = null;
+  let swallowClick = false;
+  let pinEls: HTMLElement[] = $state([]);
+
+  function onPointerDown(e: PointerEvent, index: number) {
+    if (e.button !== 0) return;
+    // Only the current pins: bind:this leaves null slots behind when a pin is removed (seen live: unpinning
+    // the last pin made the next drag throw here).
+    const els = pins.map((_, i) => pinEls[i]);
+    if (els.some((el) => !el)) return;
+    const centers = els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left + r.width / 2;
+    });
+    drag = { pointerId: e.pointerId, startX: e.clientX, from: index, centers, ids: pins.map((p) => p.id), start: pins.slice(), active: false, at: index };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    if (!drag.active && Math.abs(e.clientX - drag.startX) < DRAG_THRESHOLD_PX) return;
+    drag.active = true;
+    const to = dropIndex(e.clientX, drag.centers, drag.from);
+    if (to !== drag.at) {
+      drag.at = to;
+      const byId = new Map(pins.map((p) => [p.id, p]));
+      pins = movePin(drag.ids, drag.from, to).map((id) => byId.get(id)!);
+    }
+  }
+
+  // Release saves the new order and swallows the click that follows; a cancel (capture lost, touch
+  // cancelled) puts the order back and swallows nothing, because no click follows it (dragEnd in ipc/apps.ts).
+  function endDrag(e: PointerEvent, how: "up" | "cancel") {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const d = drag;
+    drag = null;
+    const end = dragEnd(how, d.active, d.at !== d.from);
+    if (end.swallowClick) swallowClick = true;
+    if (end.restore) pins = d.start;
+    if (end.save) {
+      appsSetPins(pins.map((p) => p.id)).catch((err) => {
+        console.error("apps_set_pins", err);
+        void appsPins().then((p) => (pins = p));
+      });
+    }
+  }
+
+  function onClick(item: DockItem) {
+    if (swallowClick) {
+      swallowClick = false;
+      return;
+    }
+    void activate(item);
+  }
 </script>
+
+{#snippet icon(item: DockItem)}
+  {@const url = item.iconPath ? icons[item.iconPath] : null}
+  {#if url}
+    <img src={url} alt="" draggable="false" />
+  {:else}
+    <span class="placeholder">{item.name.slice(0, 1)}</span>
+  {/if}
+  {@const ind = indicator(item.group)}
+  {#if ind !== "none"}
+    <span class="run {ind}"></span>
+  {/if}
+{/snippet}
+
+{#if view.pinned.length + view.running.length > 0}
+  <div class="apps">
+    {#each view.pinned as item, i (item.id)}
+      <button
+        class="app"
+        bind:this={pinEls[i]}
+        title={tooltipText(item)}
+        aria-label={item.name}
+        onclick={() => onClick(item)}
+        oncontextmenu={(e) => openMenu(e, item)}
+        onpointerdown={(e) => onPointerDown(e, i)}
+        onpointermove={onPointerMove}
+        onpointerup={(e) => endDrag(e, "up")}
+        onpointercancel={(e) => endDrag(e, "cancel")}
+      >
+        {@render icon(item)}
+      </button>
+    {/each}
+    {#if view.pinned.length > 0 && view.running.length > 0}
+      <span class="divider"></span>
+    {/if}
+    {#each view.running as item (item.id)}
+      <button class="app" title={tooltipText(item)} aria-label={item.name} onclick={() => onClick(item)} oncontextmenu={(e) => openMenu(e, item)}>
+        {@render icon(item)}
+      </button>
+    {/each}
+  </div>
+{/if}
+
+<style>
+  .apps {
+    display: inline-flex;
+    align-items: center;
+    align-self: stretch;
+    gap: var(--icon-gap);
+  }
+  .app {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: var(--icon-hit);
+    height: var(--icon-hit);
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    outline: none;
+    touch-action: none;
+  }
+  .app:hover {
+    background: var(--hover);
+  }
+  .app img,
+  .placeholder {
+    width: var(--icon);
+    height: var(--icon);
+    transition: transform var(--t-hover) var(--ease);
+  }
+  .app:hover img,
+  .app:hover .placeholder {
+    transform: scale(var(--hover-scale));
+  }
+  .placeholder {
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--control);
+    font-size: var(--fs-label);
+    font-weight: 500;
+  }
+  /* Running indicator (STYLE): a dot 4 px below the icon; the app in front gets a 12 x 4 bar instead.
+     Sizes: --run-dot, --run-gap, --run-bar-w (tokens.css). */
+  .run {
+    position: absolute;
+    left: 50%;
+    top: calc(50% + var(--icon) / 2 + var(--run-gap));
+    width: var(--run-dot);
+    height: var(--run-dot);
+    border-radius: calc(var(--run-dot) / 2);
+    transform: translateX(-50%);
+    background: var(--text-dim);
+  }
+  .run.bar {
+    width: var(--run-bar-w);
+    background: var(--text);
+  }
+  /* Same 1 px separator as between the dock's groups (Clock.svelte). */
+  .divider {
+    width: 1px;
+    align-self: stretch;
+    margin: 6px 0;
+    background: var(--separator);
+  }
+</style>
