@@ -36,6 +36,7 @@ Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) ar
 - **Groups:** 14 px between groups (clock · apps · media · status), with a 1 px `--separator` between them, inset 6 px top and bottom.
 - **App icons:** the app's real icon at 32 px, unmasked, inside a 40 px circular hit area; 8 px between icons. Hover shows a circular `--hover` fill.
 - **Running indicator:** 4 px dot, 4 px below the icon. Foreground app: 12 × 4 px bar instead.
+- **Status glyphs** (Wi-Fi, volume, battery): 18 px (`--status-icon`).
 - **Round buttons** (media controls, search): 28 px circles filled `--control`; the search button is 32 px.
 - **Now playing:** 32 px album art, radius 8 px; title and artist ellipsized at a fixed max width of 160 px, so the dock never changes width when the track changes.
 - **Pill:** height 28 px, fully round, padding 4 px 12 px. Contents: clock · a 3-bar "playing" glyph when media plays · an 8 px dot when something needs attention.

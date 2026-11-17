@@ -36,6 +36,7 @@
   --icon: 32px;
   --icon-hit: 40px;
   --icon-gap: 8px;
+  --status-icon: 18px; /* Wi-Fi, volume, battery glyphs (T05 request) */
   --btn: 28px;
   --btn-search: 32px;
   --art: 32px;
