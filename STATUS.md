@@ -24,11 +24,12 @@ Only the Lead edits this file. Updated: 2026-11-16
 | T05 Widgets (wave 2) | background builder (done) | merged to main (squash of 31d1826) | tasks/T05-widgets.md | **merged** 2026-11-17 | Reviewed; 31 + 107 tests. Not verified live: now playing with real media, volume/mute timing, takeover-on. Request: pill 'playing' glyph (Lead) |
 | T06 System (wave 2) | background builder (done) | merged to main (squash of aded9b5) | tasks/T06-system.md | **merged** 2026-11-17 | Reviewed; 14 + 92 tests. Not verified live: autostart, real YouTube/game, takeover-on (check Codex, Spotify, VS Code maximized give the pill) |
 | T04 Search (wave 3) | background builder (done) | merged to main (squash of 22e9906) | tasks/T04-search.md | **merged** 2026-11-17 | Reviewed; 58 + 143 tests. Alt+Space registers. Not verified live: any real power action, opening a file result, takeover-on |
-| T07 Harden (wave 4) | background subagent builder (Lead session) | own worktree, from main | tasks/T07-harden.md | starts after the integrated run | M1 integration findings 1–4 (DECISIONS #27) |
+| T07 Harden (wave 4) | background subagent builder (Lead session) | own worktree, from main | tasks/T07-harden.md | in progress (2026-11-17) | M1 integration findings 1–4 (DECISIONS #27) |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
 |---|---|---|---|
+| (untagged) main 5aaece8, release, no-takeover | 2026-11-17 | All of M1 (T01–T06) integrated | 10 min idle: **108.6 MB** private WS across 8 processes, **0.000% CPU**/60 s; glass Backdrop (real blur); dock shown 117 ms after launch; hotkey Alt+Space registered; 223-app index in 600 ms; taskbar untouched. Takeover-on NOT tested |
 
 ## Overnight run (2026-11-17)
 The advisor is gpt-6-astra via Codex CLI (read-only); questions and answers go in the Lead's scratchpad. Rules: DECISIONS #22. Plan: merge T02 → start T03/T05/T06 → review and merge each → start T04 → review and merge → integrated no-takeover build plus backdrop RAM/CPU → morning report.
