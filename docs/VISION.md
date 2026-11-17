@@ -41,6 +41,7 @@
 | 2026-11-16 | Weather, screen time, focus timer moved out of V1 | Not among my real daily glances |
 | 2026-11-16 | AI usage downgraded to a rough indicator | Jason: not worried about it, low refresh is fine |
 | 2026-11-16 | Default hotkey Win+Space changed to Alt+Space | Win+Space likely conflicts with the input-language switch; Jason approved |
+| 2026-11-17 | "14 consecutive days" read as 14 days of use without reverting (days the PC is off don't break it), DECISIONS #23 | Overnight advisor ruling; Jason to confirm |
 
 ## Parking lot (new ideas wait here until a phase gate)
 | Date | Idea | Reviewed at gate? |
