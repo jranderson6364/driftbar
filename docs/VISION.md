@@ -50,3 +50,4 @@
 | 2026-11-16 | Weather, screen time, focus timer widgets | |
 | 2026-11-16 | Hosting real tray icons | |
 | 2026-11-16 | Sharing or releasing Driftbar to others | |
+| 2026-11-16 | Fallback surface when Windows Transparency effects are off (detect `EnableTransparency=0`, draw a solid token surface instead of a broken box) | |
