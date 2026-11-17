@@ -15,3 +15,4 @@ Append-only. One entry per decision that shouldn't be relitigated.
 | 9 | 2026-11-16 | Theme follows Windows light/dark | Default, Jason didn't specify | Dark only |
 | 10 | 2026-11-16 | Package manager: npm | Already installed; one less tool | pnpm (not installed) |
 | 11 | 2026-11-16 | Default hotkey is **Alt+Space** (resolves #7), configurable in config | Jason's call; avoids the likely Win+Space input-language conflict | Win+Space (VISION's original default) |
+| 12 | 2026-11-16 | Style: **C Halo** (clear glass, bright rim). D Islands and E Slab kept as alternatives | Jason liked C, D and E; "go with C for now", change later is allowed. All values live in tokens so switching is a token swap | A Frost, B Smoke, F Ember, G Quiet, H Two-tier |

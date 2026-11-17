@@ -1,8 +1,57 @@
-# Style (lock it before building UI at scale)
+# Style: "Halo" (variation C)
 
-- **Reference image(s):** <path>
-- **Palette:** <hex values; note display constraints, e.g. additive AR: black = transparent>
-- **Type:** <font, minimum size at viewing distance>
-- **Shapes and spacing:** <corner radius, padding, button geometry>
-- **Motion and sound:**
-- **Never:** <things rejected so far, e.g. "looks too AI", neon, thin lines>
+Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) are kept on file as alternatives. Switching later should be a token swap, so **every value below lives in `src/styles/tokens.css`, and components never hardcode a color, radius, size or duration.**
+
+- **Reference image(s):** `docs/style/variations.html`, card **C Halo** (open it in a browser; toggle the light/dark wallpaper). This mock uses CSS blur; the real dock uses Windows acrylic, so match the *feel*, not the pixels.
+- **Concept:** nearly clear glass with a bright rim. The wallpaper does the work; the dock is a thin, bright outline holding the content.
+
+## Palette (theme follows Windows light/dark)
+| Token | Light theme | Dark theme | Use |
+|---|---|---|---|
+| `--glass-top` | `rgba(255,255,255,.22)` | `rgba(255,255,255,.14)` | Top of the surface gradient, over native acrylic |
+| `--glass-bottom` | `rgba(255,255,255,.06)` | `rgba(255,255,255,.04)` | Bottom of the surface gradient |
+| `--rim` | `rgba(255,255,255,.85)` | `rgba(255,255,255,.50)` | 1 px outer border |
+| `--rim-inner` | `rgba(255,255,255,.90)` | `rgba(255,255,255,.50)` | 1 px top inner highlight |
+| `--text` | `#10131a` | `#ffffff` | All text and glyphs |
+| `--text-dim` | `rgba(16,19,26,.65)` | `rgba(255,255,255,.70)` | Secondary lines (artist, date) |
+| `--separator` | `rgba(0,0,0,.14)` | `rgba(255,255,255,.25)` | 1 px dividers |
+| `--control` | `rgba(0,0,0,.07)` | `rgba(255,255,255,.14)` | Round button fill (media, search) |
+| `--hover` | `rgba(255,255,255,.35)` | `rgba(255,255,255,.18)` | Circular hover highlight behind an icon |
+| `--shadow` | `0 8px 28px rgba(0,0,0,.12)` | `0 8px 28px rgba(0,0,0,.35)` | The only shadow, under the dock and pill |
+| `--ok` | `#1f9d57` | `#34c46c` | Charging, connected, "playing" |
+| `--warn` | `#c27c0e` | `#f5b544` | Battery < 20% |
+| `--bad` | `#c9372c` | `#ff6b5e` | Battery < 10%, no network |
+
+**Legibility guard:** clear glass over a busy wallpaper can make the text unreadable. If the contrast of `--text` against the sampled wallpaper behind the dock is below 4.5:1, raise the glass tint (`--glass-top`/`--glass-bottom` +0.15) rather than changing the text color. Text legibility always wins over transparency.
+
+## Type
+- **Font:** Segoe UI Variable (bundled with Windows 11; no web fonts, so nothing loads over the network). Text optical size for labels, Display for the clock.
+- **Sizes:** clock 15 px semibold · primary labels 13 px medium · secondary 11.5 px regular · status percent 11.5 px medium. **Minimum 11 px**, nothing smaller.
+- **Numbers:** `font-variant-numeric: tabular-nums` everywhere digits change (clock, battery, progress), so nothing shifts.
+
+## Shapes and spacing (8 px grid)
+- **Dock:** height 56 px, radius 28 px (a full capsule), padding 8 px 12 px, floating 12 px above the bottom edge of the work area. Never touches a screen edge.
+- **Groups:** 14 px between groups (clock · apps · media · status), with a 1 px `--separator` between them, inset 6 px top and bottom.
+- **App icons:** the app's real icon at 32 px, unmasked, inside a 40 px circular hit area; 8 px between icons. Hover shows a circular `--hover` fill.
+- **Running indicator:** 4 px dot, 4 px below the icon. Foreground app: 12 × 4 px bar instead.
+- **Round buttons** (media controls, search): 28 px circles filled `--control`; the search button is 32 px.
+- **Now playing:** 32 px album art, radius 8 px; title and artist ellipsized at a fixed max width of 160 px, so the dock never changes width when the track changes.
+- **Pill:** height 28 px, fully round, padding 4 px 12 px. Contents: clock · a 3-bar "playing" glyph when media plays · an 8 px dot when something needs attention.
+- **Search panel:** same glass, radius 20 px, width 560 px, opens 12 px above the dock; result rows 40 px tall.
+
+## Motion and sound
+- **Expand (pill → dock):** 150 ms, `cubic-bezier(.2,.8,.2,1)`, width and height together from the pill's center. Contents fade in over the last 80 ms.
+- **Collapse:** starts 600 ms after the pointer leaves, takes 200 ms with the same curve.
+- **Icon hover:** scale 1.00 → 1.08 in 120 ms. No bounce or spring, ever.
+- **Reduced motion** (Windows "Animation effects" off): opacity-only crossfades, no scale.
+- **Sound:** none.
+
+## Never
+- Flicker, a blank frame or a white flash on reveal, expand or theme change (the "jank" complaint, measured on a 60 fps recording).
+- Layout shift when content changes: fixed widths for text slots, tabular numbers.
+- Animations longer than 200 ms, bounces, springs or overshoot.
+- Emoji as icons, or generic gradient blobs as decoration.
+- Heavy or stacked shadows. One soft shadow only.
+- Text below 11 px, or text that fails the legibility guard.
+- Hardcoded colors or sizes in components (tokens only).
+- Copying Lumabar or the macOS dock pixel for pixel. Driftbar's look is its own.
