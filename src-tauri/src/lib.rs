@@ -74,6 +74,7 @@ impl DockMode {
 }
 
 const MENU_QUIT_RESTORE: &str = "quit-restore";
+const MENU_AUTOSTART: &str = "autostart-toggle";
 
 #[tauri::command]
 fn app_info() -> AppInfo {
@@ -172,8 +173,10 @@ fn window_ready(label: String) {
 #[tauri::command]
 fn show_dock_menu(app: AppHandle) -> Result<(), String> {
     let dock = dock_window(&app)?;
+    // T06 request: a "Start at sign-in" check item. It only changes on an explicit click (never at launch).
+    let autostart_item = tauri::menu::CheckMenuItem::with_id(&app, MENU_AUTOSTART, "Start at sign-in", true, autostart::enabled(&app), None::<&str>).map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(&app, MENU_QUIT_RESTORE, "Quit and restore taskbar", true, None::<&str>).map_err(|e| e.to_string())?;
-    let menu = Menu::with_items(&app, &[&quit]).map_err(|e| e.to_string())?;
+    let menu = Menu::with_items(&app, &[&autostart_item, &quit]).map_err(|e| e.to_string())?;
     dock.popup_menu(&menu).map_err(|e| e.to_string())
 }
 
@@ -387,7 +390,13 @@ pub fn run() {
             Ok(())
         })
         .on_menu_event(|app, event| {
-            if event.id() == MENU_QUIT_RESTORE {
+            if event.id() == MENU_AUTOSTART {
+                let on = !autostart::enabled(app);
+                match autostart::set_enabled(app, on) {
+                    Ok(()) => taskbar::log(&format!("menu: start at sign-in -> {on}")),
+                    Err(e) => taskbar::log(&format!("ERROR menu: start at sign-in -> {on}: {e}")),
+                }
+            } else if event.id() == MENU_QUIT_RESTORE {
                 taskbar::log("menu: quit and restore taskbar");
                 runlog::quit_restore();
                 app.exit(0);
