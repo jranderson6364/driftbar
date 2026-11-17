@@ -18,9 +18,11 @@ Only the Lead edits this file. Updated: 2026-11-16
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
 |---|---|---|---|---|---|
+| T01 slice (riskiest-assumption spike) | not started | feat/T01 | see tasks/T01-slice.md | waiting for Jason's go | Measured on a release build, including WebView2 children. The 60 fps recording needs Jason or the Operator |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
 |---|---|---|---|
 
 ## Blocked on Jason
+- Go-ahead to start T01 in a builder worktree (`wt/T01`, branch `feat/T01`).
