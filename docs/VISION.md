@@ -16,7 +16,7 @@
 ## V1 shape (detail and acceptance criteria go in SPEC.md)
 - **Dock:** floating glass dock on the primary monitor, bottom center.
   - No maximized or fullscreen window → full dock visible.
-  - A window is maximized or fullscreen → collapses to a small floating pill. Expands on hover or a shortcut (default Win+Space; "tap Win" is a stretch goal).
+  - A window is maximized or fullscreen → collapses to a small floating pill. Expands on hover or a shortcut (default Alt+Space; "tap Win" is a stretch goal).
 - **Apps:** pinned Chrome, File Explorer, Codex, Claude, Spotify, Terminal; plus open windows, to switch to and restore.
 - **Start replacement:** app search (type to launch), power actions (sleep, restart, shut down), links to Settings and files.
 - **Widgets:** clock; next calendar event with a countdown; pressing tasks; now playing with Spotify/media controls; AI usage indicator (Claude, ChatGPT).
@@ -40,6 +40,7 @@
 | 2026-11-16 | First version, from the Lead interview | Frame phase |
 | 2026-11-16 | Weather, screen time, focus timer moved out of V1 | Not among my real daily glances |
 | 2026-11-16 | AI usage downgraded to a rough indicator | Jason: not worried about it, low refresh is fine |
+| 2026-11-16 | Default hotkey Win+Space changed to Alt+Space | Win+Space likely conflicts with the input-language switch; Jason approved |
 
 ## Parking lot (new ideas wait here until a phase gate)
 | Date | Idea | Reviewed at gate? |

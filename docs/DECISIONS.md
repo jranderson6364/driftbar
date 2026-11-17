@@ -14,3 +14,4 @@ Append-only. One entry per decision that shouldn't be relitigated.
 | 8 | 2026-11-16 | Style picked from a generated variation board, then written to STYLE.md before any UI task | Rule D3; Jason chose option (b) | Builders styling ad hoc |
 | 9 | 2026-11-16 | Theme follows Windows light/dark | Default, Jason didn't specify | Dark only |
 | 10 | 2026-11-16 | Package manager: npm | Already installed; one less tool | pnpm (not installed) |
+| 11 | 2026-11-16 | Default hotkey is **Alt+Space** (resolves #7), configurable in config | Jason's call; avoids the likely Win+Space input-language conflict | Win+Space (VISION's original default) |
