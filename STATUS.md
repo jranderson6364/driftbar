@@ -25,6 +25,7 @@ Only the Lead edits this file. Updated: 2026-11-16
 |---|---|---|---|
 
 ## Blocked on Jason
+- **Resume here after the restart (2026-11-17):** the Intel driver was updated to 32.0.101.7092 (from the 2022 driver). Before the restart, blur was still solid (`glass: Backdrop` attached, the dock drew solid). After the restart: open Start and check for blur, then run `scripts\glass-check.ps1 -Root <T01 worktree>` and look at the dock yourself (screen captures don't see the backdrop layer). Then decide on merging T01 (ready at 4fbd7d9).
 - **Next (Jason chose driver first):** update the Intel Iris Xe graphics driver (current 30.0.101.1368, Jan 2022), reboot, then check that the Start menu shows blur. T01 merge waits for the blur re-test.
 - Say "merge T01" (held for the driver check, per Jason).
 - 60 fps reveal recording (after T01 merges).
