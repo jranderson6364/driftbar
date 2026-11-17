@@ -1,0 +1,51 @@
+# Vision: Driftbar
+
+- **Problem:** The Windows 11 taskbar is a flat block that holds my apps and little else. The things I glance at all day (my Claude/ChatGPT usage, my next class or event and how long until it starts, my pressing tasks, what's playing on Spotify, the time) each take extra clicks or a switch to another app or tab. Every switch breaks my focus. Phone Link notifications from my iPhone look bad, and the taskbar itself looks bad. I want one floating, glassy dock where all of that can be seen at a glance, so I never leave the window I'm working in just to check something.
+- **User:** Me (Jason). A Stanford student on Windows 11 with one big primary monitor (sometimes a secondary one), who lives in Chrome, File Explorer, Codex, Claude, Spotify and Terminal, and who uses an iPhone through Phone Link.
+- **Success metric:** **I keep the Windows taskbar auto-hidden for 14 consecutive days, with Driftbar as my only dock, and never bring the taskbar back or open a separate app or tab just to check AI usage, my next event, or what's playing.** Measured by a once-a-day "running" log line from Driftbar, plus my own note of any day I gave up.
+- **Non-goals (V1):**
+  - Third-party tray icons (Discord, OneDrive…). Wi-Fi, volume and battery show as indicators only; clicking one opens the Windows flyout.
+  - A dock on the secondary monitor (primary only for now).
+  - Weather, screen time, focus timer (later).
+  - Fast-refreshing AI usage. A rough "how much is left" indicator is enough.
+  - Sharing, releasing or supporting other users. This is a personal tool.
+  - Rebuilding Windows settings panels. Driftbar links to them.
+- **Why now / why me:** Lumabar has the right idea but costs money, and I don't want to pay for it. I want to be faster and more focused at my computer now, and I can build my own with Claude Code and Codex, with an original name and design.
+- **Riskiest assumption** and the cheapest test of it: **A Tauri (WebView2) dock can look like floating glass (transparent, blurred, always on top) and still feel instant and light** (reveal ≤ 150 ms with no flicker, < 1% CPU idle, < 150 MB RAM). If it can't, I'll bring the taskbar back and the metric fails. *Cheapest test:* a spike with a transparent, acrylic, always-on-top Tauri pill that expands on hover, measured in Task Manager. Runner-up risk: whether Phone Link notifications can be read by an unpackaged app (the notification-listener API may need MSIX packaging; not verified).
+
+## V1 shape (detail and acceptance criteria go in SPEC.md)
+- **Dock:** floating glass dock on the primary monitor, bottom center.
+  - No maximized or fullscreen window → full dock visible.
+  - A window is maximized or fullscreen → collapses to a small floating pill. Expands on hover or a shortcut (default Win+Space; "tap Win" is a stretch goal).
+- **Apps:** pinned Chrome, File Explorer, Codex, Claude, Spotify, Terminal; plus open windows, to switch to and restore.
+- **Start replacement:** app search (type to launch), power actions (sleep, restart, shut down), links to Settings and files.
+- **Widgets:** clock; next calendar event with a countdown; pressing tasks; now playing with Spotify/media controls; AI usage indicator (Claude, ChatGPT).
+- **Notifications:** Phone Link / iPhone notifications, restyled to match Driftbar.
+- **Status:** Wi-Fi, volume, battery indicators that open the Windows flyouts.
+
+### "Seamless" means (V1 targets)
+| Moment | Target |
+|---|---|
+| Dock/pill reveal | ≤ 150 ms, no flicker |
+| App search | Opens in ≤ 100 ms; my top apps found in ≤ 3 keystrokes |
+| Media after a track change | Updates in ≤ 1 s |
+| AI usage | No more than 5 min stale |
+| Background cost | < 1% CPU idle, < 150 MB RAM |
+| Fullscreen video/games | Dock never covers content |
+| Startup | Running at login |
+
+## Decision log
+| Date | Change to the vision | Why |
+|---|---|---|
+| 2026-11-16 | First version, from the Lead interview | Frame phase |
+| 2026-11-16 | Weather, screen time, focus timer moved out of V1 | Not among my real daily glances |
+| 2026-11-16 | AI usage downgraded to a rough indicator | Jason: not worried about it, low refresh is fine |
+
+## Parking lot (new ideas wait here until a phase gate)
+| Date | Idea | Reviewed at gate? |
+|---|---|---|
+| 2026-11-16 | Dock on the secondary monitor | |
+| 2026-11-16 | Tapping the Win key alone opens Driftbar (needs a low-level keyboard hook) | |
+| 2026-11-16 | Weather, screen time, focus timer widgets | |
+| 2026-11-16 | Hosting real tray icons | |
+| 2026-11-16 | Sharing or releasing Driftbar to others | |
