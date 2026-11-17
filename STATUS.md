@@ -19,7 +19,7 @@ Only the Lead edits this file. Updated: 2026-11-16
 | Task | Owner (session) | Branch | Owns | State | Notes |
 |---|---|---|---|---|---|
 | T01 slice (riskiest-assumption spike) | `t01-slice` (done) | merged to main as ba7fa5b (squash of 4fbd7d9) | see tasks/T01-slice.md | **merged** 2026-11-17 | npm test 13 + 22 and check pass on main. Not verified live: review fixes, baked `--disable-gpu`. Handoff: tasks/handoff/T01.md |
-| T02 Seams (wave 1) | not started | (app names it) | tasks/T02-seams.md | waiting for Jason's plan approval | Freezes shared files; adds `DRIFTBAR_NO_TAKEOVER` |
+| T02 Seams (wave 1) | `t02-seams` (local_f7ccf967) | (app names it, from main 3a4c4e2) | tasks/T02-seams.md | in progress (started 2026-11-17) | Freezes shared files; adds `DRIFTBAR_NO_TAKEOVER` |
 | T03 Apps + windows (wave 2) | not started | | tasks/T03-apps-windows.md | after T02 | SPEC #4, #5; app index for T04 |
 | T05 Widgets (wave 2) | not started | | tasks/T05-widgets.md | after T02 | SPEC #8, #9, #10 |
 | T06 System (wave 2) | not started | | tasks/T06-system.md | after T02 | SPEC #3, #12 |
@@ -31,4 +31,3 @@ Only the Lead edits this file. Updated: 2026-11-16
 
 ## Blocked on Jason
 - 60 fps reveal recording: release build, maximize a window, record the bottom center at 60 fps, hover the pill 3 times (≤ 9 frames, no white frame).
-- Approve the milestone 1 wave plan: tasks/README.md (T02 → T03/T05/T06 → T04).
