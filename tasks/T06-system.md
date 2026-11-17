@@ -18,7 +18,7 @@ In fullscreen video or games, neither the dock nor the pill ever draws over cont
 ## Done when
 - [ ] `npm test` and `npm run check` pass (show the output), with classification fixtures and the 14-day counter tests.
 - [ ] No-takeover run: YouTube fullscreen in Chrome → the dock and pill are not drawn (screenshot of the bottom edge; crop the video). Exit fullscreen → the pill returns. A maximized window still gives the pill.
-- [ ] Autostart: toggle it on, show the registered startup entry (registry or Task Manager > Startup apps), toggle it off, and show it's gone. **Don't sign out to test.** "Dock visible ≤ 5 s after sign-in" is NOT verified here; the Lead's device test covers it.
+- [ ] Autostart: **do NOT enable autostart on Jason's PC** (overnight rule, DECISIONS #22). Verify the toggle logic and the config key by unit test, with the plugin call behind a trait/mock. Live registration is NOT verified; it's left for Jason's morning check. **Don't sign out to test.** "Dock visible ≤ 5 s after sign-in" is NOT verified here; the Lead's device test covers it.
 - [ ] `runs.log` gets exactly one `running` line per day across two launches on the same day (show the file).
 
 ## Handoff

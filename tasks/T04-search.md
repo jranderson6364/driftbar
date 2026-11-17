@@ -21,7 +21,7 @@ Alt+Space or the dock's search button opens the search panel above the dock in â
 - [ ] `npm test` and `npm run check` pass (show the output).
 - [ ] The hotkey registers on this PC, or the conflict is reported with evidence.
 - [ ] No-takeover run: the panel opens in â‰¤ 100 ms from hotkey to first painted frame (show the method), apps, Settings and files appear, and web mode opens Chrome with the query.
-- [ ] Power actions: Lock is verified live. **Do NOT run Sleep, Restart, Shut down or Sign out on Jason's PC.** Verify them by unit test or dry run only, and mark them NOT verified live.
+- [ ] Power actions: **do NOT run any of them live, including Lock** (overnight rule, DECISIONS #22). Verify them by unit test or dry run (the command builder and confirmation flow), and mark all of them NOT verified live.
 
 ## Handoff
 `tasks/handoff/T04.md`.

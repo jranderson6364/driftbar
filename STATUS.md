@@ -29,5 +29,8 @@ Only the Lead edits this file. Updated: 2026-11-16
 | Tag | Date | What changed | Test result |
 |---|---|---|---|
 
+## Overnight run (2026-11-17)
+The advisor is gpt-6-astra via Codex CLI (read-only); questions and answers go in the Lead's scratchpad. Rules: DECISIONS #22. Plan: merge T02 → start T03/T05/T06 → review and merge each → start T04 → review and merge → integrated no-takeover build plus backdrop RAM/CPU → morning report.
+
 ## Blocked on Jason
 - 60 fps reveal recording: release build, maximize a window, record the bottom center at 60 fps, hover the pill 3 times (≤ 9 frames, no white frame).
