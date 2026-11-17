@@ -1,0 +1,219 @@
+<title>Driftbar Style Board</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: a board of desktop "stages", each showing one dock treatment full-size and as the collapsed pill. */
+:root{
+  --bg:#eef0f4; --fg:#161a22; --muted:#5b6273; --line:#d6dae3; --card:#ffffff; --accent:#4b63d8; --accent-fg:#ffffff;
+  --display:"Space Grotesk",system-ui,sans-serif; --body:"Inter",system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0f1117; --fg:#e8eaf0; --muted:#9aa1b2; --line:#262a35; --card:#171a22; --accent:#8b9cff; --accent-fg:#0f1117; color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1117; --fg:#e8eaf0; --muted:#9aa1b2; --line:#262a35; --card:#171a22; --accent:#8b9cff; --accent-fg:#0f1117; color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);line-height:1.5}
+.wrap{max-width:1240px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 56px}
+h1{font-family:var(--display);font-weight:600;font-size:clamp(26px,4vw,36px);margin:0 0 6px;text-wrap:balance}
+.lede{color:var(--muted);max-width:68ch;margin:0 0 18px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:22px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:3px;background:var(--card)}
+.seg button{font:500 13px var(--body);border:0;background:transparent;color:var(--muted);padding:6px 14px;border-radius:999px;cursor:pointer}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.seg button:focus-visible,.pick:focus-visible,.copy:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,520px),1fr));gap:22px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.card.chosen{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+.meta{padding:14px 16px 16px;display:grid;gap:8px}
+.meta-top{display:flex;align-items:baseline;gap:10px}
+.letter{font:600 13px var(--mono);color:var(--accent);letter-spacing:.06em}
+.name{font:600 18px var(--display)}
+.desc{color:var(--muted);font-size:13.5px;margin:0}
+.specs{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.specs li{font:500 11.5px var(--mono);color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:2px 7px}
+.pick{justify-self:start;font:600 13px var(--body);border:1px solid var(--line);background:transparent;color:var(--fg);border-radius:8px;padding:7px 14px;cursor:pointer}
+.card.chosen .pick{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.choice{margin-top:24px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;color:var(--muted);font-size:14px}
+.choice code{font:500 13px var(--mono);color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+.copy{font:500 12px var(--body);border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:6px;padding:4px 10px;cursor:pointer}
+
+/* ---------- Stages (mock desktops). Everything inside scales with the stage width via em. ---------- */
+.stages{display:grid;grid-template-columns:1fr;gap:1px;background:var(--line)}
+.stage{position:relative;container-type:inline-size;overflow:hidden;aspect-ratio:16/8.2;max-width:100%}
+.stage>.s{position:absolute;inset:0;font-size:calc(100cqw / 62)}
+.stage.max{aspect-ratio:16/4.2}
+.wall{position:absolute;inset:0}
+[data-wall="light"] .wall{background:
+  radial-gradient(40% 60% at 18% 30%,#ffb38a 0,transparent 70%),
+  radial-gradient(45% 70% at 80% 25%,#8fb8ff 0,transparent 70%),
+  radial-gradient(50% 60% at 55% 90%,#b6f0d0 0,transparent 70%),#f3efe9}
+[data-wall="dark"] .wall{background:
+  radial-gradient(40% 60% at 20% 35%,#6a2fd1 0,transparent 70%),
+  radial-gradient(45% 70% at 82% 25%,#0f6c8f 0,transparent 70%),
+  radial-gradient(50% 60% at 55% 95%,#b83a6b 0,transparent 70%),#0b0d18}
+.win{position:absolute;border-radius:.7em;background:rgba(255,255,255,.86);box-shadow:0 .6em 2em rgba(0,0,0,.18);overflow:hidden}
+[data-wall="dark"] .win{background:rgba(32,34,44,.92)}
+.win::before{content:"";display:block;height:1.6em;background:rgba(0,0,0,.06)}
+.win i{display:block;height:.55em;margin:.8em 1.2em 0;border-radius:.3em;background:rgba(0,0,0,.1)}
+[data-wall="dark"] .win i{background:rgba(255,255,255,.12)}
+.w1{left:6%;top:9%;width:44%;height:66%}
+.w2{left:46%;top:20%;width:40%;height:58%}
+.maxwin{position:absolute;inset:0 0 0 0;border-radius:0}
+.lbl{position:absolute;left:1em;top:.9em;font:500 .95em var(--mono);color:rgba(0,0,0,.55);background:rgba(255,255,255,.6);padding:.15em .6em;border-radius:.4em;z-index:3}
+[data-wall="dark"] .lbl{color:rgba(255,255,255,.75);background:rgba(0,0,0,.35)}
+
+/* ---------- The dock itself ---------- */
+.dock{position:absolute;left:50%;bottom:1.4em;transform:translateX(-50%);display:flex;align-items:center;gap:var(--gap,.9em);
+  padding:var(--pad,.7em .9em);border-radius:var(--r,1.6em);
+  background:var(--g);backdrop-filter:blur(var(--blur,18px)) saturate(var(--sat,160%));-webkit-backdrop-filter:blur(var(--blur,18px)) saturate(var(--sat,160%));
+  border:1px solid var(--edge);box-shadow:var(--sh,0 .8em 2.4em rgba(0,0,0,.18)),inset 0 1px 0 var(--hi,rgba(255,255,255,.5));
+  color:var(--t);font-family:var(--body);white-space:nowrap;z-index:2}
+.grp{display:flex;align-items:center;gap:var(--igap,.55em)}
+.sep{width:1px;align-self:stretch;margin:.3em 0;background:var(--sepc,rgba(0,0,0,.14))}
+.ic{position:relative;width:var(--icon,2.9em);height:var(--icon,2.9em);border-radius:var(--ir,.8em);display:grid;place-items:center;font:600 1.05em var(--display);color:#fff;box-shadow:0 .15em .4em rgba(0,0,0,.18)}
+.ic svg{width:55%;height:55%}
+.ic.on::after{content:"";position:absolute;left:50%;bottom:-.55em;width:.32em;height:.32em;border-radius:50%;background:var(--t);transform:translateX(-50%);opacity:.8}
+.ic.front::after{width:1em;border-radius:.2em}
+.a1{background:linear-gradient(135deg,#3d7cf2,#2a55c8)} .a2{background:linear-gradient(135deg,#f5c04a,#e39a1d)}
+.a3{background:linear-gradient(135deg,#2c2f38,#101217)} .a4{background:linear-gradient(135deg,#e08a5a,#c4643a)}
+.a5{background:linear-gradient(135deg,#34c46c,#1c9a4f)} .a6{background:linear-gradient(135deg,#3a3f4b,#1d2027)}
+.a7{background:linear-gradient(135deg,#9a7bf0,#6c4fd6)}
+.wd{display:flex;align-items:center;gap:.55em;font-size:1em}
+.clock b{display:block;font:600 1.15em var(--display);font-variant-numeric:tabular-nums;line-height:1.1}
+.clock span{display:block;font-size:.78em;opacity:.7}
+.np{display:flex;align-items:center;gap:.6em}
+.art{width:2.4em;height:2.4em;border-radius:.5em;background:linear-gradient(135deg,#ff7a59,#7a5cff)}
+.np .tt b{display:block;font-weight:600;font-size:.92em;line-height:1.15}
+.np .tt span{display:block;font-size:.78em;opacity:.7}
+.ctl{display:flex;gap:.35em}
+.ctl i{width:1.7em;height:1.7em;border-radius:50%;display:grid;place-items:center;background:var(--btn,rgba(0,0,0,.07))}
+.ctl svg,.st svg,.srch svg{width:1em;height:1em;fill:currentColor}
+.st{display:flex;align-items:center;gap:.6em;font:500 .85em var(--mono);font-variant-numeric:tabular-nums}
+.srch{width:2.4em;height:2.4em;border-radius:var(--ir,.8em);display:grid;place-items:center;background:var(--btn,rgba(0,0,0,.07))}
+/* pill */
+.pill{position:absolute;left:50%;bottom:.9em;transform:translateX(-50%);display:flex;align-items:center;gap:.6em;padding:.35em .9em;border-radius:999px;
+  background:var(--g);backdrop-filter:blur(var(--blur,18px)) saturate(var(--sat,160%));-webkit-backdrop-filter:blur(var(--blur,18px)) saturate(var(--sat,160%));
+  border:1px solid var(--edge);box-shadow:var(--sh,0 .5em 1.6em rgba(0,0,0,.18)),inset 0 1px 0 var(--hi,rgba(255,255,255,.5));color:var(--t);font:600 .95em var(--display);font-variant-numeric:tabular-nums;z-index:2}
+.pill .dot{width:.5em;height:.5em;border-radius:50%;background:#34c46c}
+.pill .bars{display:flex;gap:.12em;align-items:flex-end;height:.9em}
+.pill .bars u{display:block;width:.18em;background:currentColor;opacity:.7;border-radius:.1em}
+
+/* ---------- Variants: tokens per treatment, light and dark wallpaper ---------- */
+/* A Frost */
+.vA{--g:rgba(255,255,255,.52);--edge:rgba(255,255,255,.7);--t:#141821;--blur:22px}
+[data-wall="dark"] .vA{--g:rgba(255,255,255,.18);--edge:rgba(255,255,255,.28);--t:#f4f6fb;--hi:rgba(255,255,255,.25);--sepc:rgba(255,255,255,.2);--btn:rgba(255,255,255,.12)}
+/* B Smoke */
+.vB{--g:rgba(18,20,28,.58);--edge:rgba(255,255,255,.12);--t:#f2f4f8;--blur:30px;--hi:rgba(255,255,255,.12);--sepc:rgba(255,255,255,.16);--btn:rgba(255,255,255,.1);--r:1.2em;--ir:.7em}
+[data-wall="dark"] .vB{--g:rgba(10,11,16,.62)}
+/* C Halo: clear glass, bright rim */
+.vC{--g:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,.06));--edge:rgba(255,255,255,.85);--t:#10131a;--blur:10px;--sat:190%;--hi:rgba(255,255,255,.9);--sh:0 .6em 2em rgba(0,0,0,.12);--r:2em;--ir:50%}
+[data-wall="dark"] .vC{--edge:rgba(255,255,255,.5);--t:#ffffff;--hi:rgba(255,255,255,.5);--sepc:rgba(255,255,255,.25);--btn:rgba(255,255,255,.14)}
+/* D Islands */
+.vD{--g:rgba(255,255,255,.55);--edge:rgba(255,255,255,.7);--t:#141821;--blur:20px;--r:1.3em}
+[data-wall="dark"] .vD{--g:rgba(22,24,34,.55);--edge:rgba(255,255,255,.14);--t:#f2f4f8;--hi:rgba(255,255,255,.14);--btn:rgba(255,255,255,.1);--sepc:rgba(255,255,255,.16)}
+.vD .dock{background:none;border:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;padding:0;gap:.8em;width:92%;justify-content:space-between}
+.vD .dock>.grp,.vD .dock>.wd{background:var(--g);backdrop-filter:blur(var(--blur)) saturate(160%);-webkit-backdrop-filter:blur(var(--blur)) saturate(160%);border:1px solid var(--edge);border-radius:var(--r);padding:.6em .8em;box-shadow:0 .6em 2em rgba(0,0,0,.16),inset 0 1px 0 var(--hi,rgba(255,255,255,.5))}
+.vD .dock>.sep{display:none}
+/* E Slab: flatter, denser, info-first */
+.vE{--g:rgba(246,247,250,.78);--edge:rgba(0,0,0,.08);--t:#151922;--blur:16px;--r:.7em;--ir:.45em;--icon:2.5em;--igap:.4em;--gap:.8em;--pad:.5em .7em;--hi:rgba(255,255,255,.6)}
+[data-wall="dark"] .vE{--g:rgba(24,26,34,.82);--edge:rgba(255,255,255,.08);--t:#e9ecf3;--hi:rgba(255,255,255,.06);--btn:rgba(255,255,255,.08);--sepc:rgba(255,255,255,.12)}
+.vE .clock b{font-family:var(--mono);font-weight:500}
+/* F Ember: glass tinted by what's playing */
+.vF{--g:linear-gradient(100deg,rgba(255,122,89,.34),rgba(255,255,255,.42) 40%,rgba(122,92,255,.3));--edge:rgba(255,255,255,.6);--t:#17121f;--blur:24px;--r:1.8em}
+[data-wall="dark"] .vF{--g:linear-gradient(100deg,rgba(255,122,89,.32),rgba(20,18,30,.5) 40%,rgba(122,92,255,.34));--edge:rgba(255,255,255,.2);--t:#fbf8ff;--hi:rgba(255,255,255,.2);--btn:rgba(255,255,255,.12);--sepc:rgba(255,255,255,.2)}
+/* G Quiet: icons only, widgets collapse into small chips */
+.vG{--g:rgba(255,255,255,.4);--edge:rgba(255,255,255,.65);--t:#141821;--blur:26px;--r:999px;--ir:50%;--icon:2.6em;--pad:.5em .8em}
+[data-wall="dark"] .vG{--g:rgba(255,255,255,.12);--edge:rgba(255,255,255,.22);--t:#f4f6fb;--hi:rgba(255,255,255,.2);--btn:rgba(255,255,255,.12);--sepc:rgba(255,255,255,.2)}
+.vG .np .tt,.vG .ctl,.vG .clock span{display:none}
+.vG .art{width:2.2em;height:2.2em;border-radius:50%}
+/* H Two-tier: widgets above apps */
+.vH{--g:rgba(255,255,255,.5);--edge:rgba(255,255,255,.7);--t:#141821;--blur:22px;--r:1.4em}
+[data-wall="dark"] .vH{--g:rgba(20,22,32,.5);--edge:rgba(255,255,255,.16);--t:#f2f4f8;--hi:rgba(255,255,255,.16);--btn:rgba(255,255,255,.1);--sepc:rgba(255,255,255,.18)}
+.vH .dock{flex-direction:column;gap:.55em;align-items:stretch}
+.vH .row{display:flex;align-items:center;justify-content:space-between;gap:1em}
+@media (prefers-reduced-motion:no-preference){.card{transition:box-shadow .15s,border-color .15s}}
+</style>
+
+<div class="wrap" data-wall="light" id="board">
+  <h1>Driftbar style board</h1>
+  <p class="lede">Eight treatments for the dock. Each card shows the full dock on the desktop, then the collapsed pill over a maximized window. The content is the same in all of them, so only the look changes. Pick one, mix two ("B's colors with D's layout"), or reject them all.</p>
+  <div class="bar">
+    <div class="seg" role="group" aria-label="Wallpaper">
+      <button id="wl" aria-pressed="true">Light wallpaper</button>
+      <button id="wd" aria-pressed="false">Dark wallpaper</button>
+    </div>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="choice"><span id="ctext">Nothing picked yet. Choose a card, then send Claude:</span><code id="cmsg">I pick _</code><button class="copy" id="copy">Copy</button></div>
+</div>
+
+<script>
+const V=[
+ ["A","Frost","Bright frosted glass with a soft white tint. Calm and closest to the default Windows 11 look, just floating.",["radius 22","blur 22","tint 52%","icons 40"]],
+ ["B","Smoke","Dark smoked glass on any wallpaper. High contrast for the text, and it reads as a tool, not decoration.",["radius 16","blur 30","dark tint 58%","always dark"]],
+ ["C","Halo","Nearly clear glass with a bright rim and round icons. The most see-through; the wallpaper does the work.",["radius 28","blur 10","tint 6–22%","rim 85%"]],
+ ["D","Islands","Three separate floating pieces: info on the left, apps in the middle, system on the right.",["3 capsules","radius 18","spread 92%","blur 20"]],
+ ["E","Slab","Flatter and denser. Smaller corners, tighter spacing, monospaced numbers. More information per inch.",["radius 10","icons 35","mono digits","tint 78%"]],
+ ["F","Ember","Glass tinted by the album art of what's playing, so the dock shifts color with the music.",["art-tinted","radius 25","blur 24","dynamic"]],
+ ["G","Quiet","Icons first. Widgets shrink to small chips and show details on hover. The smallest footprint.",["fully round","icons 36","hover detail","blur 26"]],
+ ["H","Two-tier","Widgets on a top row, apps below. Taller, but nothing is ever hidden behind a hover.",["2 rows","radius 20","widgets first","blur 22"]]
+];
+const svg={
+ folder:'<svg viewBox="0 0 24 24"><path fill="#fff" d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+ term:'<svg viewBox="0 0 24 24"><path fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" d="M5 8l4 4-4 4M12 17h7"/></svg>',
+ note:'<svg viewBox="0 0 24 24"><path fill="#fff" d="M9 18V6l10-2v12a3 3 0 1 1-2-2.8V7.2L11 8.5V18a3 3 0 1 1-2-2.8z"/></svg>',
+ globe:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#fff" stroke-width="2"/><path fill="none" stroke="#fff" stroke-width="2" d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16"/></svg>',
+ spark:'<svg viewBox="0 0 24 24"><path fill="#fff" d="M12 3l2 6.5L20.5 12 14 14l-2 7-2-7-6.5-2L10 9.5z"/></svg>',
+ cube:'<svg viewBox="0 0 24 24"><path fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg>',
+ pen:'<svg viewBox="0 0 24 24"><path fill="#fff" d="M4 20l1-4L16 5l3 3L8 19z"/></svg>',
+ prev:'<svg viewBox="0 0 24 24"><path d="M7 6h2v12H7zM20 6v12l-9-6z"/></svg>',
+ pause:'<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>',
+ next:'<svg viewBox="0 0 24 24"><path d="M15 6h2v12h-2zM4 6l9 6-9 6z"/></svg>',
+ wifi:'<svg viewBox="0 0 24 24"><path d="M12 19a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6zM6.5 13.4l1.6 1.6a5.6 5.6 0 0 1 7.8 0l1.6-1.6a7.9 7.9 0 0 0-11 0zM3.2 10.1l1.6 1.6a10.2 10.2 0 0 1 14.4 0l1.6-1.6a12.5 12.5 0 0 0-17.6 0z"/></svg>',
+ vol:'<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 8.5a5 5 0 0 1 0 7l-1.4-1.4a3 3 0 0 0 0-4.2z"/></svg>',
+ bat:'<svg viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v1h1.5v6H19v1a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm2 0v8h9.5V8z"/></svg>',
+ search:'<svg viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 0 1 5.2 10.4l4 4-1.4 1.4-4-4A6.5 6.5 0 1 1 10.5 4zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z"/></svg>'
+};
+const apps=`<div class="grp">
+ <div class="ic a1 on front" title="Chrome">${svg.globe}</div>
+ <div class="ic a2" title="File Explorer">${svg.folder}</div>
+ <div class="ic a3 on" title="Codex">${svg.cube}</div>
+ <div class="ic a4 on" title="Claude">${svg.spark}</div>
+ <div class="ic a5" title="Spotify">${svg.note}</div>
+ <div class="ic a6 on" title="Terminal">${svg.term}</div>
+</div><div class="sep"></div><div class="grp"><div class="ic a7 on" title="Notes (open, not pinned)">${svg.pen}</div></div>`;
+const clock=`<div class="wd clock"><div><b>2:41</b><span>Mon Nov 16</span></div></div>`;
+const np=`<div class="wd np"><div class="art"></div><div class="tt"><b>Slow Orbit</b><span>Example Artist</span></div><div class="ctl"><i>${svg.prev}</i><i>${svg.pause}</i><i>${svg.next}</i></div></div>`;
+const st=`<div class="wd"><div class="st">${svg.wifi}${svg.vol}${svg.bat}<span>82%</span></div><div class="srch" title="Search (Alt+Space)">${svg.search}</div></div>`;
+function dock(k){
+  if(k==="H") return `<div class="dock"><div class="row">${clock}${np}${st}</div><div class="row" style="justify-content:center">${apps}</div></div>`;
+  if(k==="D") return `<div class="dock"><div class="wd">${clock}<div class="sep"></div>${np}</div>${apps.replace('<div class="sep"></div>','')}<div class="wd">${st}</div></div>`;
+  return `<div class="dock">${clock}<div class="sep"></div>${apps}<div class="sep"></div>${np}<div class="sep"></div>${st}</div>`;
+}
+const pill=`<div class="pill"><span>2:41</span><span class="bars"><u style="height:40%"></u><u style="height:90%"></u><u style="height:60%"></u></span><span class="dot" title="Something new"></span></div>`;
+const grid=document.getElementById('grid');
+grid.innerHTML=V.map(([k,n,d,s])=>`
+<article class="card" id="card-${k}">
+ <div class="stages v${k}">
+  <div class="stage"><div class="s"><div class="wall"></div><div class="win w1"><i></i><i style="width:60%"></i><i style="width:75%"></i></div><div class="win w2"><i></i><i style="width:50%"></i></div><span class="lbl">Desktop: full dock</span>${dock(k)}</div></div>
+  <div class="stage max"><div class="s"><div class="wall"></div><div class="win maxwin"><i></i><i style="width:70%"></i><i style="width:40%"></i></div><span class="lbl">Maximized window: pill</span>${pill}</div></div>
+ </div>
+ <div class="meta">
+  <div class="meta-top"><span class="letter">${k}</span><span class="name">${n}</span></div>
+  <p class="desc">${d}</p>
+  <ul class="specs">${s.map(x=>`<li>${x}</li>`).join('')}</ul>
+  <button class="pick" id="pick-${k}" data-k="${k}">Pick ${k}</button>
+ </div>
+</article>`).join('');
+const board=document.getElementById('board');
+const wl=document.getElementById('wl'),wdk=document.getElementById('wd');
+function wall(m){board.dataset.wall=m;wl.setAttribute('aria-pressed',m==="light");wdk.setAttribute('aria-pressed',m==="dark");}
+wl.onclick=()=>wall('light');wdk.onclick=()=>wall('dark');
+grid.addEventListener('click',e=>{const b=e.target.closest('.pick');if(!b)return;const k=b.dataset.k;
+  document.querySelectorAll('.card').forEach(c=>c.classList.toggle('chosen',c.id==='card-'+k));
+  document.querySelectorAll('.pick').forEach(p=>p.textContent=p.dataset.k===k?'Picked':'Pick '+p.dataset.k);
+  document.getElementById('ctext').textContent='You picked '+k+'. Send Claude:';
+  document.getElementById('cmsg').textContent='I pick '+k+' ('+V.find(v=>v[0]===k)[1]+')';});
+document.getElementById('copy').onclick=async()=>{const t=document.getElementById('cmsg').textContent;
+  try{await navigator.clipboard.writeText(t);document.getElementById('copy').textContent='Copied';}
+  catch(_){const r=document.createRange();r.selectNodeContents(document.getElementById('cmsg'));const s=getSelection();s.removeAllRanges();s.addRange(r);}};
+</script>
