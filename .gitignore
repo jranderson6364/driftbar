@@ -3,3 +3,10 @@
 !.env.example
 wt/
 node_modules/
+/build
+/.svelte-kit
+/package
+vite.config.js.timestamp-*
+src-tauri/target/
+src-tauri/gen/schemas
+.DS_Store

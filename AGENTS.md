@@ -26,6 +26,8 @@ Rules: `docs/RULES.md` (a snapshot of the kit's project rules). Read it once per
 - Edit files another task owns.
 
 ## Commands
-- Run/dev: `{{RUN_CMD}}` (prints the LAN URL for devices)
-- Tests: `{{TEST_CMD}}`
-- Typecheck/build: `{{BUILD_CMD}}`
+- Run/dev: `powershell -ExecutionPolicy Bypass -File scripts\dev.ps1` (or `npm run start` in a fresh terminal). Opens the desktop window; no LAN URL, since this is a Windows app. Front end at http://127.0.0.1:1420.
+- Tests: `npm test` (vitest, then `cargo test`). `npm run test:web` and `npm run test:rust` run them separately.
+- Typecheck/lint: `npm run check` (svelte-check + `cargo clippy -D warnings`). Release build: `npm run tauri build`.
+- Old terminal says `cargo` not found? Open a new one; `scripts\dev.ps1` refreshes PATH itself.
+- Styling: tokens only, from `src/styles/tokens.css` (docs/STYLE.md). Backend calls: only through `src/lib/ipc.ts`.

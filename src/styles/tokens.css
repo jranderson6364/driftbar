@@ -1,0 +1,81 @@
+/* Driftbar design tokens: the only place colors, sizes and timings live (docs/STYLE.md, "Halo").
+   Components use var(--token) only. Switching style (e.g. to D Islands or E Slab) = edit this file. */
+:root {
+  /* Surface (over native acrylic) */
+  --glass-top: rgba(255, 255, 255, 0.22);
+  --glass-bottom: rgba(255, 255, 255, 0.06);
+  --rim: rgba(255, 255, 255, 0.85);
+  --rim-inner: rgba(255, 255, 255, 0.9);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+
+  /* Content */
+  --text: #10131a;
+  --text-dim: rgba(16, 19, 26, 0.65);
+  --separator: rgba(0, 0, 0, 0.14);
+  --control: rgba(0, 0, 0, 0.07);
+  --hover: rgba(255, 255, 255, 0.35);
+
+  /* Semantic */
+  --ok: #1f9d57;
+  --warn: #c27c0e;
+  --bad: #c9372c;
+
+  /* Type */
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --fs-clock: 15px;
+  --fs-label: 13px;
+  --fs-small: 11.5px;
+
+  /* Shape and spacing (8 px grid) */
+  --dock-h: 56px;
+  --dock-r: 28px;
+  --dock-pad: 8px 12px;
+  --dock-offset: 12px;
+  --group-gap: 14px;
+  --icon: 32px;
+  --icon-hit: 40px;
+  --icon-gap: 8px;
+  --btn: 28px;
+  --btn-search: 32px;
+  --art: 32px;
+  --art-r: 8px;
+  --np-text-w: 160px;
+  --pill-h: 28px;
+  --pill-pad: 4px 12px;
+  --panel-r: 20px;
+  --panel-w: 560px;
+  --row-h: 40px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-expand: 150ms;
+  --t-collapse: 200ms;
+  --t-collapse-delay: 600ms;
+  --t-hover: 120ms;
+  --hover-scale: 1.08;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --glass-top: rgba(255, 255, 255, 0.14);
+    --glass-bottom: rgba(255, 255, 255, 0.04);
+    --rim: rgba(255, 255, 255, 0.5);
+    --rim-inner: rgba(255, 255, 255, 0.5);
+    --shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    --text: #ffffff;
+    --text-dim: rgba(255, 255, 255, 0.7);
+    --separator: rgba(255, 255, 255, 0.25);
+    --control: rgba(255, 255, 255, 0.14);
+    --hover: rgba(255, 255, 255, 0.18);
+    --ok: #34c46c;
+    --warn: #f5b544;
+    --bad: #ff6b5e;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --hover-scale: 1;
+  }
+}

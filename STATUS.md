@@ -9,7 +9,7 @@ Only the Lead edits this file. Updated: 2026-11-16
 |---|---|---|
 | F Frame (VISION.md) | Yes, approved by Jason | 2026-11-16 |
 | S Spec (SPEC.md + acceptance) | Yes, approved by Jason | 2026-11-16 |
-| K Skeleton (run, test, secrets) | | |
+| K Skeleton (run, test, secrets) | Yes: `scripts\dev.ps1` opens the window; `npm test` 3 web + 1 Rust pass; `npm run check` clean | 2026-11-16 |
 | V Vertical slice on target | | |
 | W Waves (milestone 1) | | |
 | H Harden (review, regressions) | | |
