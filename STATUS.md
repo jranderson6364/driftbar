@@ -19,10 +19,10 @@ Only the Lead edits this file. Updated: 2026-11-16
 | Task | Owner (session) | Branch | Owns | State | Notes |
 |---|---|---|---|---|---|
 | T01 slice (riskiest-assumption spike) | `t01-slice` (done) | merged to main as ba7fa5b (squash of 4fbd7d9) | see tasks/T01-slice.md | **merged** 2026-11-17 | npm test 13 + 22 and check pass on main. Not verified live: review fixes, baked `--disable-gpu`. Handoff: tasks/handoff/T01.md |
-| T02 Seams (wave 1) | `t02-seams` (local_f7ccf967) | (app names it, from main 3a4c4e2) | tasks/T02-seams.md | in progress (started 2026-11-17) | Freezes shared files; adds `DRIFTBAR_NO_TAKEOVER` |
-| T03 Apps + windows (wave 2) | not started | | tasks/T03-apps-windows.md | after T02 | SPEC #4, #5; app index for T04 |
-| T05 Widgets (wave 2) | not started | | tasks/T05-widgets.md | after T02 | SPEC #8, #9, #10 |
-| T06 System (wave 2) | not started | | tasks/T06-system.md | after T02 | SPEC #3, #12 |
+| T02 Seams (wave 1) | `t02-seams` (done) | merged to main as 9f4b9df (squash of 6d48061) | tasks/T02-seams.md | **merged** 2026-11-17 | Reviewed read-only; npm test 14 + 54, check clean. Seam reference: tasks/handoff/T02.md |
+| T03 Apps + windows (wave 2) | starting \| (app names it, from main 9f4b9df) | tasks/T03-apps-windows.md | in progress (2026-11-17) | SPEC #4, #5; app index for T04 |
+| T05 Widgets (wave 2) | starting \| (app names it, from main 9f4b9df) | tasks/T05-widgets.md | in progress (2026-11-17) | SPEC #8, #9, #10 |
+| T06 System (wave 2) | starting \| (app names it, from main 9f4b9df) | tasks/T06-system.md | in progress (2026-11-17) | SPEC #3, #12 |
 | T04 Search (wave 3) | not started | | tasks/T04-search.md | after T03 | SPEC #6, #7; check the PowerToys Alt+Space conflict |
 
 ## Builds on device
