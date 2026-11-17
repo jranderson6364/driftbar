@@ -2,7 +2,7 @@
 
 Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) are kept on file as alternatives. Switching later should be a token swap, so **every value below lives in `src/styles/tokens.css`, and components never hardcode a color, radius, size or duration.**
 
-- **Reference image(s):** `docs/style/variations.html`, card **C Halo** (open it in a browser; toggle the light/dark wallpaper). This mock uses CSS blur; the real dock uses Windows acrylic, so match the *feel*, not the pixels.
+- **Reference image(s):** `docs/style/halo-blur-capsule.png` (the real dock with capsule blur, 2026-11-17), and `docs/style/variations.html`, card **C Halo** (open it in a browser; toggle the light/dark wallpaper). This mock uses CSS blur; the real dock uses Windows acrylic, so match the *feel*, not the pixels.
 - **Concept:** nearly clear glass with a bright rim. The wallpaper does the work; the dock is a thin, bright outline holding the content.
 
 ## Palette (theme follows Windows light/dark)
