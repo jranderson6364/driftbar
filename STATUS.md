@@ -10,7 +10,7 @@ Only the Lead edits this file. Updated: 2026-11-16
 | F Frame (VISION.md) | Yes, approved by Jason | 2026-11-16 |
 | S Spec (SPEC.md + acceptance) | Yes, approved by Jason | 2026-11-16 |
 | K Skeleton (run, test, secrets) | Yes: `scripts\dev.ps1` opens the window; `npm test` 3 web + 1 Rust pass; `npm run check` clean | 2026-11-16 |
-| V Vertical slice on target | | |
+| V Vertical slice on target | Yes: dock, pill and taskbar takeover verified on Jason's PC (T01, ba7fa5b). Open: 60 fps reveal recording; blur parked (no DWM blur on this PC) | 2026-11-17 |
 | W Waves (milestone 1) | | |
 | H Harden (review, regressions) | | |
 | R Ship + retro | | |
@@ -18,12 +18,12 @@ Only the Lead edits this file. Updated: 2026-11-16
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
 |---|---|---|---|---|---|
-| T01 slice (riskiest-assumption spike) | Claude Code builder `t01-slice` (local_2c283f90) | `claude/feat-t01-2f4c37` (at 4fbd7d9) | see tasks/T01-slice.md | **ready to merge** (4fbd7d9): review fixes in; squash test-merge onto main passes `npm test` (13 + 22) and `npm run check` | Takeover, pill, CPU pass. RAM passes with `--disable-gpu` (82.5 MB). Blur blocked by this PC (DWM renders none; old Intel driver?). 60 fps recording still pending |
+| T01 slice (riskiest-assumption spike) | `t01-slice` (done) | merged to main as ba7fa5b (squash of 4fbd7d9) | see tasks/T01-slice.md | **merged** 2026-11-17 | npm test 13 + 22 and check pass on main. Not verified live: review fixes, baked `--disable-gpu`. Handoff: tasks/handoff/T01.md |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
 |---|---|---|---|
 
 ## Blocked on Jason
-- Say "merge T01": the driver check is done (blur still solid, parked in VISION), so T01 ships with CSS glass.
-- 60 fps reveal recording (after T01 merges).
+- 60 fps reveal recording: release build, maximize a window, record the bottom center at 60 fps, hover the pill 3 times (≤ 9 frames, no white frame).
+- Approve the wave 1 plan once the Lead writes it.
