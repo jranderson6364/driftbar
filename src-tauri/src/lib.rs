@@ -329,7 +329,6 @@ fn invoke_handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
 /// The force-expand path for T04's hotkey and T06 is `crate::set_dock_mode(app, Mode::Full)`: no lib.rs edit.
 /// A forced `Full` stays until a foreground event that really decides otherwise: our own window (the search
 /// panel), shell surfaces and unknown windows keep the current mode (`dock_state::decide`).
-#[allow(dead_code)] // the force-expand seam for T04/T06; remove once called
 pub(crate) fn set_dock_mode(app: &AppHandle, next: Mode) {
     update_dock_mode(app, |_| next);
 }

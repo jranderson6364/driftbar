@@ -41,7 +41,6 @@ pub fn decide(prev: Mode, fg: Foreground) -> Mode {
 pub const FORCED: Mode = Mode::Full;
 
 /// The force-expand input for the hotkey (T04): shows the full dock, even over a fullscreen app (from `Hidden`).
-#[allow(dead_code)] // called by T04's hotkey; remove once it is
 pub fn force_expand(app: &AppHandle) {
     crate::set_dock_mode(app, FORCED);
 }

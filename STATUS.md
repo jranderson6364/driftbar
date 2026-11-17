@@ -23,7 +23,7 @@ Only the Lead edits this file. Updated: 2026-11-16
 | T03 Apps + windows (wave 2) | background builder (done) | merged to main (squash of 200f4c1) | tasks/T03-apps-windows.md | **merged** 2026-11-17 | Reviewed; 48 + 122 tests. Not verified live: takeover-on, hung app, elevated windows. Notes: shared host exes, AUMID spoofing |
 | T05 Widgets (wave 2) | background builder (done) | merged to main (squash of 31d1826) | tasks/T05-widgets.md | **merged** 2026-11-17 | Reviewed; 31 + 107 tests. Not verified live: now playing with real media, volume/mute timing, takeover-on. Request: pill 'playing' glyph (Lead) |
 | T06 System (wave 2) | background builder (done) | merged to main (squash of aded9b5) | tasks/T06-system.md | **merged** 2026-11-17 | Reviewed; 14 + 92 tests. Not verified live: autostart, real YouTube/game, takeover-on (check Codex, Spotify, VS Code maximized give the pill) |
-| T04 Search (wave 3) | background subagent builder (Lead session) | own worktree, from main | tasks/T04-search.md | in progress (2026-11-17) | SPEC #6, #7; check the PowerToys Alt+Space conflict |
+| T04 Search (wave 3) | background builder (done) | merged to main (squash of 22e9906) | tasks/T04-search.md | **merged** 2026-11-17 | Reviewed; 58 + 143 tests. Alt+Space registers. Not verified live: any real power action, opening a file result, takeover-on |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
