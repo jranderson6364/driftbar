@@ -25,5 +25,5 @@ Only the Lead edits this file. Updated: 2026-11-16
 |---|---|---|---|
 
 ## Blocked on Jason
-- Optional, unblocks blur: update the Intel Iris Xe graphics driver (current 30.0.101.1368, Jan 2022), then check that the Start menu shows blur.
+- **Next (Jason chose driver first):** update the Intel Iris Xe graphics driver (current 30.0.101.1368, Jan 2022), reboot, then check that the Start menu shows blur. T01 merge waits for the blur re-test.
 - 60 fps reveal recording (after T01 merges).
