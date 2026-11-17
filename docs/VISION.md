@@ -51,3 +51,4 @@
 | 2026-11-16 | Hosting real tray icons | |
 | 2026-11-16 | Sharing or releasing Driftbar to others | |
 | 2026-11-16 | Fallback surface when Windows Transparency effects are off (detect `EnableTransparency=0`, draw a solid token surface instead of a broken box) | |
+| 2026-11-17 | Real blur: DWM draws no blur anywhere on this PC (Start menu solid) even after the Intel driver update to 32.0.101.7092, a restart, and Power mode Balanced. Suspects: leftover Windows10Debloater / WinUtil damage. Next try: `sfc /scannow` + `DISM /Online /Cleanup-Image /RestoreHealth`, then `scripts\glass-check.ps1`. The capsule backdrop (route B) is built and opt-in via `DRIFTBAR_GLASS=backdrop` | |
