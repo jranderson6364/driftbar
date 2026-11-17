@@ -8,7 +8,7 @@ Wave 4. Worktree `wt/T08`, branch `feat/T08`. One builder.
 - **Needs:** main at 3522e86 or later.
 
 ## Goal
-Jason ran the takeover-on test on 2026-11-17. The main monitor passed every check, and there are three changes:
+Jason ran the takeover-on test on 2026-11-17. The main monitor passed every check, and there are four changes:
 1. His other monitor still shows a full Windows taskbar. Hide every `Shell_SecondaryTrayWnd` as well.
 2. The dock stays expanded too long after the pointer leaves. Make it 300 ms.
 3. He prefers the search panel's darker background to the dock's. Make the dock match it, keeping the blur.
