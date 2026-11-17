@@ -1,8 +1,8 @@
-# T08: Feedback from the takeover-on test (second taskbar, collapse delay, dock tint)
+# T08: Feedback from the takeover-on test (second taskbar, collapse delay, dock tint, outline)
 
 Wave 4. Worktree `wt/T08`, branch `feat/T08`. One builder.
 
-- **Spec section:** SPEC #11 (secondary taskbar hidden, DECISIONS #28), SPEC #2 (300 ms collapse, #29), STYLE (dock look, #30).
+- **Spec section:** SPEC #11 (secondary taskbar hidden, DECISIONS #28), SPEC #2 (300 ms collapse, #29), STYLE (dock look and outline, #30).
 - **Owns (only files it may edit):** `src-tauri/src/taskbar.rs`, `src/styles/tokens.css`, `src/routes/+page.svelte`, plus test files beside them.
 - **Don't touch:** `docs/*`, `STATUS.md`, `tasks/*` (except your handoff), the manifests, `src/routes/search/+page.svelte` and every other module. Request anything else in the handoff, including the STYLE.md wording for the new dock tint.
 - **Needs:** main at 3522e86 or later.
@@ -12,6 +12,7 @@ Jason ran the takeover-on test on 2026-11-17. The main monitor passed every chec
 1. His other monitor still shows a full Windows taskbar. Hide every `Shell_SecondaryTrayWnd` as well.
 2. The dock stays expanded too long after the pointer leaves. Make it 300 ms.
 3. He prefers the search panel's darker background to the dock's. Make the dock match it, keeping the blur.
+4. The white outline (rim) "looks a bit unnatural and off". Make it subtler and more natural on the dock and the search panel.
 
 ## Do
 1. **Secondary taskbars (`taskbar.rs`).**
@@ -28,6 +29,11 @@ Jason ran the takeover-on test on 2026-11-17. The main monitor passed every chec
    - Keep the `:root[data-glass="css"]` fallback legible.
    - Screenshot each look by eye, not GDI: GDI can't capture the backdrop. If you can't capture it, say so.
 
+4. **Outline.**
+   - Soften `--rim` and `--rim-inner` (light and dark) so the edge reads as a glass highlight rather than a drawn white line. For example: lower the opacity, use a top-to-bottom fade, or let the inner highlight carry it and drop or thin the hard border.
+   - Check the edge where the window is clipped (SetWindowRgn): a 1 px border on a clipped capsule can look jagged or uneven.
+   - Apply the same rim to the dock and the search panel through tokens. If the panel needs a CSS change in `search/+page.svelte`, request it instead of editing it.
+
 ## Rules
 - **Only `DRIFTBAR_NO_TAKEOVER=1` launches.** The Lead runs the takeover-on check with Jason.
 - Before any scripted input, check that the running `driftbar.exe` is yours, and close it promptly.
@@ -35,7 +41,7 @@ Jason ran the takeover-on test on 2026-11-17. The main monitor passed every chec
 ## Done when
 - [ ] `npm test` and `npm run check` pass (show the output), with new tests for the secondary-tray hide, re-hide and restore decisions.
 - [ ] Release exe, no-takeover: the log shows the glass mode and the 300 ms delay token in effect, and the taskbar is untouched.
-- [ ] NOT verified (Lead with Jason): the takeover-on test on both monitors; the dock tint by eye.
+- [ ] NOT verified (Lead with Jason): the takeover-on test on both monitors; the dock tint and outline by eye.
 
 ## Handoff
 Write `tasks/handoff/T08.md`: what changed, what you verified (commands and output), what you did NOT verify, and requests for files you don't own (STYLE.md wording).
