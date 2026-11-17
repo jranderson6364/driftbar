@@ -21,7 +21,7 @@ Only the Lead edits this file. Updated: 2026-11-16
 | T01 slice (riskiest-assumption spike) | `t01-slice` (done) | merged to main as ba7fa5b (squash of 4fbd7d9) | see tasks/T01-slice.md | **merged** 2026-11-17 | npm test 13 + 22 and check pass on main. Not verified live: review fixes, baked `--disable-gpu`. Handoff: tasks/handoff/T01.md |
 | T02 Seams (wave 1) | `t02-seams` (done) | merged to main as 9f4b9df (squash of 6d48061) | tasks/T02-seams.md | **merged** 2026-11-17 | Reviewed read-only; npm test 14 + 54, check clean. Seam reference: tasks/handoff/T02.md |
 | T03 Apps + windows (wave 2) | background subagent builder (Lead session) | own worktree, from main 9f4b9df | tasks/T03-apps-windows.md | in progress (2026-11-17) | SPEC #4, #5; app index for T04 |
-| T05 Widgets (wave 2) | background subagent builder (Lead session) | own worktree, from main 9f4b9df | tasks/T05-widgets.md | in progress (2026-11-17) | SPEC #8, #9, #10 |
+| T05 Widgets (wave 2) | background builder (done) | merged to main (squash of 31d1826) | tasks/T05-widgets.md | **merged** 2026-11-17 | Reviewed; 31 + 107 tests. Not verified live: now playing with real media, volume/mute timing, takeover-on. Request: pill 'playing' glyph (Lead) |
 | T06 System (wave 2) | background builder (done) | merged to main (squash of aded9b5) | tasks/T06-system.md | **merged** 2026-11-17 | Reviewed; 14 + 92 tests. Not verified live: autostart, real YouTube/game, takeover-on (check Codex, Spotify, VS Code maximized give the pill) |
 | T04 Search (wave 3) | not started | | tasks/T04-search.md | after T03 | SPEC #6, #7; check the PowerToys Alt+Space conflict |
 
