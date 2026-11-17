@@ -25,4 +25,3 @@ Only the Lead edits this file. Updated: 2026-11-16
 |---|---|---|---|
 
 ## Blocked on Jason
-- Turn on Settings > Personalization > Colors > Transparency effects yourself (a builder can't act on relayed approval for a system setting). T01 is watching for it.
