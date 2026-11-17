@@ -1,29 +1,77 @@
-//! The global hotkey (SPEC #2, #6; default Alt+Space, config key `hotkey`). **Owned by T04.** Stub from T02.
+//! The global hotkey (SPEC #2, #6; default Alt+Space, DECISIONS #11, config key `hotkey`). **Owned by T04.**
 //!
-//! The global-shortcut plugin is built here ([`plugin`]) and registered by lib.rs. Put the shortcut
-//! handler in [`plugin`] and register the shortcut in [`init`] (`app.global_shortcut().register(...)`),
-//! so no lib.rs edit is needed. PowerToys Run may already own Alt+Space on Jason's PC (see the task file).
+//! The global-shortcut plugin is built here ([`plugin`]) and registered by lib.rs; [`init`] registers the
+//! shortcut. A press toggles the search panel and force-expands the dock (T06's `dock_state::force_expand`).
+//! The config key is only read, never written: a missing or unparsable value falls back to Alt+Space (logged).
+//! If registration fails (another app owns the shortcut, e.g. PowerToys Run), the error is logged and
+//! `hotkey_get` returns null; the dock's search button still works.
 //!
-//! Commands (prefix `hotkey_`, routed by lib.rs; add more freely with the same prefix):
+//! Commands (prefix `hotkey_`, routed by lib.rs):
 //! - `hotkey_get() -> string | null`: the registered shortcut, or null if registration failed
-#![allow(dead_code)] // T02 stub: remove once filled in.
 
+use std::sync::Mutex;
+use std::time::Instant;
 use tauri::ipc::Invoke;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Wry};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+use crate::config;
 
 pub const CONFIG_KEY: &str = "hotkey";
 pub const DEFAULT: &str = "Alt+Space";
 
-pub fn plugin() -> TauriPlugin<Wry> {
-    tauri_plugin_global_shortcut::Builder::new().with_handler(|_app, _shortcut, _event| {}).build()
+/// The shortcut that registered (its text), or None.
+static REGISTERED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Which shortcut to register: the config string if it parses, else the default. The second value is a note
+/// to log when the config value was unusable.
+pub fn choose(config_value: Option<&serde_json::Value>) -> (String, Option<String>) {
+    match config_value {
+        None | Some(serde_json::Value::Null) => (DEFAULT.into(), None),
+        Some(serde_json::Value::String(s)) if s.trim().parse::<Shortcut>().is_ok() => (s.trim().to_string(), None),
+        Some(other) => (DEFAULT.into(), Some(format!("config hotkey {other} is not a valid shortcut; using {DEFAULT}"))),
+    }
 }
 
-pub fn init(_app: &AppHandle) {}
+pub fn plugin() -> TauriPlugin<Wry> {
+    tauri_plugin_global_shortcut::Builder::new()
+        .with_handler(|app, _shortcut, event| {
+            // Windows reports both Pressed and Released; act once per press.
+            if event.state() == ShortcutState::Pressed {
+                let t0 = Instant::now();
+                crate::dock_state::force_expand(app);
+                crate::search::toggle_from_hotkey(app, t0);
+            }
+        })
+        .build()
+}
+
+pub fn init(app: &AppHandle) {
+    let (text, note) = choose(config::get(CONFIG_KEY).as_ref());
+    if let Some(note) = note {
+        config::log(&format!("hotkey: {note}"));
+    }
+    let shortcut: Shortcut = match text.parse() {
+        Ok(s) => s,
+        Err(e) => {
+            config::log(&format!("hotkey: ERROR parsing {text}: {e}"));
+            return;
+        }
+    };
+    let gs = app.global_shortcut();
+    match gs.register(shortcut) {
+        Ok(()) => {
+            config::log(&format!("hotkey: registered {text} (is_registered={})", gs.is_registered(shortcut)));
+            *REGISTERED.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+        }
+        Err(e) => config::log(&format!("hotkey: ERROR registering {text}: {e} (another app may own it; the dock's search button still works)")),
+    }
+}
 
 #[tauri::command]
 fn hotkey_get() -> Option<String> {
-    None
+    REGISTERED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
@@ -33,28 +81,32 @@ pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn stub_registers_nothing() {
-        assert_eq!(hotkey_get(), None);
+    fn default_is_alt_space_and_parses() {
+        assert_eq!(choose(None), ("Alt+Space".to_string(), None));
+        assert_eq!(choose(Some(&json!(null))).0, "Alt+Space");
+        assert!(DEFAULT.parse::<Shortcut>().is_ok());
     }
 
-    /// T02: type-checks the plugin and keystroke APIs T04 needs (never run).
     #[test]
-    fn api_compiles() {
-        use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
-        use win32::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_LWIN};
+    fn a_valid_config_value_wins() {
+        assert_eq!(choose(Some(&json!("Ctrl+Alt+K"))), ("Ctrl+Alt+K".to_string(), None));
+        assert_eq!(choose(Some(&json!("  Super+Shift+F  "))).0, "Super+Shift+F");
+    }
 
-        let _register = |app: &AppHandle| -> Result<(), tauri_plugin_global_shortcut::Error> {
-            let shortcut: Shortcut = DEFAULT.parse()?;
-            app.global_shortcut().register(shortcut)?;
-            let _pressed = ShortcutState::Pressed;
-            Ok(())
-        };
-        let _keystroke = || {
-            let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_LWIN, dwFlags: flags, ..Default::default() } } };
-            let inputs = [key(Default::default()), key(KEYEVENTF_KEYUP)];
-            unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) }
-        };
+    #[test]
+    fn a_bad_config_value_falls_back_with_a_note() {
+        for bad in [json!("Alt+NotAKey"), json!(""), json!(42), json!({"key": "space"})] {
+            let (text, note) = choose(Some(&bad));
+            assert_eq!(text, DEFAULT, "{bad}");
+            assert!(note.is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_registered_before_init() {
+        assert_eq!(hotkey_get(), None);
     }
 }
