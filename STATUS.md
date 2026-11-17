@@ -1,6 +1,6 @@
 # Status: Driftbar
 
-Only the Lead edits this file. Updated: 2026-11-16
+Only the Lead edits this file. Updated: 2026-11-17
 
 **Lead:** Claude Code · **Operator:** Codex · **Rules:** docs/RULES.md
 
@@ -11,7 +11,7 @@ Only the Lead edits this file. Updated: 2026-11-16
 | S Spec (SPEC.md + acceptance) | Yes, approved by Jason | 2026-11-16 |
 | K Skeleton (run, test, secrets) | Yes: `scripts\dev.ps1` opens the window; `npm test` 3 web + 1 Rust pass; `npm run check` clean | 2026-11-16 |
 | V Vertical slice on target | Yes: dock, pill and taskbar takeover verified on Jason's PC (T01, ba7fa5b). Open: 60 fps reveal recording; blur parked (no DWM blur on this PC) | 2026-11-17 |
-| W Waves (milestone 1) | **Merged, not yet met:** T02–T07 on main; the takeover-on device test with Jason is still open (tasks/MORNING-2026-11-17.md) | |
+| W Waves (milestone 1) | **Not yet met:** takeover-on test with Jason passed on the main monitor (checks 1–5); his other monitor still shows a taskbar → T08 | |
 | H Harden (review, regressions) | | |
 | R Ship + retro | | |
 
@@ -25,10 +25,12 @@ Only the Lead edits this file. Updated: 2026-11-16
 | T06 System (wave 2) | background builder (done) | merged to main (squash of aded9b5) | tasks/T06-system.md | **merged** 2026-11-17 | Reviewed; 14 + 92 tests. Not verified live: autostart, real YouTube/game, takeover-on (check Codex, Spotify, VS Code maximized give the pill) |
 | T04 Search (wave 3) | background builder (done) | merged to main (squash of 22e9906) | tasks/T04-search.md | **merged** 2026-11-17 | Reviewed; 58 + 143 tests. Alt+Space registers. Not verified live: any real power action, opening a file result, takeover-on |
 | T07 Harden (wave 4) | background builder (done) | merged to main as 3522e86 (squash of 9f4a186) | tasks/T07-harden.md | **merged** 2026-11-17 | Reviewed; 64 + 168 tests. Not verified: takeover-on recovery |
+| T08 Takeover feedback (wave 4) | not started | `feat/T08` | tasks/T08-takeover-feedback.md | **ready** | Second-monitor taskbar hidden (#28), 300 ms collapse (#29), dock uses the search panel's darker look (#30) |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
 |---|---|---|---|
+| (untagged) main 3522e86, release, **takeover ON** | 2026-11-17 | Device test with Jason | Main monitor: taskbar never appeared (bottom edge, Win key); Codex, Spotify, VS Code maximized gave the pill; YouTube fullscreen hid the dock and pill; all four status clicks opened the right place; quit restored auto-hide. Log re-hid the tray about every 5 s during the flyout clicks, not seen by Jason. **Other monitor: taskbar still visible** (T08) |
 | (untagged) main 3522e86, release, no-takeover | 2026-11-17 | M1 + T07 hardening | 5 min idle: **105.4 MB**, **0.000% CPU**; Backdrop glass; dock ready 114 ms (deadline 5 s, takeover kept); Alt+Space registered; taskbar untouched. Takeover-on NOT tested |
 | (untagged) main 5aaece8, release, no-takeover | 2026-11-17 | All of M1 (T01–T06) integrated | 10 min idle: **108.6 MB** private WS across 8 processes, **0.000% CPU**/60 s; glass Backdrop (real blur); dock shown 117 ms after launch; hotkey Alt+Space registered; 223-app index in 600 ms; taskbar untouched. Takeover-on NOT tested |
 
