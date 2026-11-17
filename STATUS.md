@@ -11,7 +11,7 @@ Only the Lead edits this file. Updated: 2026-11-16
 | S Spec (SPEC.md + acceptance) | Yes, approved by Jason | 2026-11-16 |
 | K Skeleton (run, test, secrets) | Yes: `scripts\dev.ps1` opens the window; `npm test` 3 web + 1 Rust pass; `npm run check` clean | 2026-11-16 |
 | V Vertical slice on target | Yes: dock, pill and taskbar takeover verified on Jason's PC (T01, ba7fa5b). Open: 60 fps reveal recording; blur parked (no DWM blur on this PC) | 2026-11-17 |
-| W Waves (milestone 1) | | |
+| W Waves (milestone 1) | **Merged, not yet met:** T02–T07 on main; the takeover-on device test with Jason is still open (tasks/MORNING-2026-11-17.md) | |
 | H Harden (review, regressions) | | |
 | R Ship + retro | | |
 
@@ -24,15 +24,16 @@ Only the Lead edits this file. Updated: 2026-11-16
 | T05 Widgets (wave 2) | background builder (done) | merged to main (squash of 31d1826) | tasks/T05-widgets.md | **merged** 2026-11-17 | Reviewed; 31 + 107 tests. Not verified live: now playing with real media, volume/mute timing, takeover-on. Request: pill 'playing' glyph (Lead) |
 | T06 System (wave 2) | background builder (done) | merged to main (squash of aded9b5) | tasks/T06-system.md | **merged** 2026-11-17 | Reviewed; 14 + 92 tests. Not verified live: autostart, real YouTube/game, takeover-on (check Codex, Spotify, VS Code maximized give the pill) |
 | T04 Search (wave 3) | background builder (done) | merged to main (squash of 22e9906) | tasks/T04-search.md | **merged** 2026-11-17 | Reviewed; 58 + 143 tests. Alt+Space registers. Not verified live: any real power action, opening a file result, takeover-on |
-| T07 Harden (wave 4) | background subagent builder (Lead session) | own worktree, from main | tasks/T07-harden.md | in progress (2026-11-17) | M1 integration findings 1–4 (DECISIONS #27) |
+| T07 Harden (wave 4) | background builder (done) | merged to main as 3522e86 (squash of 9f4a186) | tasks/T07-harden.md | **merged** 2026-11-17 | Reviewed; 64 + 168 tests. Not verified: takeover-on recovery |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
 |---|---|---|---|
+| (untagged) main 3522e86, release, no-takeover | 2026-11-17 | M1 + T07 hardening | 5 min idle: **105.4 MB**, **0.000% CPU**; Backdrop glass; dock ready 114 ms (deadline 5 s, takeover kept); Alt+Space registered; taskbar untouched. Takeover-on NOT tested |
 | (untagged) main 5aaece8, release, no-takeover | 2026-11-17 | All of M1 (T01–T06) integrated | 10 min idle: **108.6 MB** private WS across 8 processes, **0.000% CPU**/60 s; glass Backdrop (real blur); dock shown 117 ms after launch; hotkey Alt+Space registered; 223-app index in 600 ms; taskbar untouched. Takeover-on NOT tested |
 
 ## Overnight run (2026-11-17)
 The advisor is gpt-6-astra via Codex CLI (read-only); questions and answers go in the Lead's scratchpad. Rules: DECISIONS #22. Plan: merge T02 → start T03/T05/T06 → review and merge each → start T04 → review and merge → integrated no-takeover build plus backdrop RAM/CPU → morning report.
 
 ## Blocked on Jason
-- 60 fps reveal recording: release build, maximize a window, record the bottom center at 60 fps, hover the pill 3 times (≤ 9 frames, no white frame).
+- **Read tasks/MORNING-2026-11-17.md first.** Takeover-on device test (gate W), startup-failure test, Lock, the start-at-sign-in toggle, the 60 fps recording, resetting runs.log, and confirming the advisor's decisions #23–#26.
