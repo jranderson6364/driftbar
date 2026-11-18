@@ -21,6 +21,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | S Spec | Yes, approved by Jason | 2026-11-17 |
 | K Style board (vertical dock) | Yes: Jason picked B Split (DECISIONS #34) | 2026-11-17 |
 | V Slice (borderless capture, glide, vertical capsule) | Yes: capture (T10), glide incl. monitor crossing (T12) and B's two-capsule split (T13) passed; glide and split approved by Jason by eye | 2026-11-17 |
+| W Waves (T14 → T15/T16 → T17) | Plan approved by Jason; wave 1 (T14) running | |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
