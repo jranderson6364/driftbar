@@ -26,6 +26,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T04 Search (wave 3) | background builder (done) | merged to main (squash of 22e9906) | tasks/T04-search.md | **merged** 2026-11-17 | Reviewed; 58 + 143 tests. Alt+Space registers. Not verified live: any real power action, opening a file result, takeover-on |
 | T07 Harden (wave 4) | background builder (done) | merged to main as 3522e86 (squash of 9f4a186) | tasks/T07-harden.md | **merged** 2026-11-17 | Reviewed; 64 + 168 tests. Not verified: takeover-on recovery |
 | T08 Takeover feedback (wave 4) | `t08-feedback` (done) | squash of claude/feat-t08-5620f9 (633e0e9) | tasks/T08-takeover-feedback.md | **merged** 2026-11-17 | Reviewed (restore-vs-tick race and per-kind re-hide budget fixed); 68 + 183 tests. Not verified: takeover-on on both monitors, tint and rim by eye, light theme |
+| T09 Polish (wave 5) | starting | own worktree | tasks/T09-polish.md | **in progress** | Softer expand, stacked clock (DECISIONS #31) |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
