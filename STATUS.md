@@ -20,7 +20,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 |---|---|---|
 | S Spec | Yes, approved by Jason | 2026-11-17 |
 | K Style board (vertical dock) | | |
-| V Slice (borderless capture, glide, vertical capsule) | | |
+| V Slice (borderless capture, glide, vertical capsule) | Step 1 (capture) passed, T10; steps 2–3 open | |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
@@ -33,8 +33,8 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T04 Search (wave 3) | background builder (done) | merged to main (squash of 22e9906) | tasks/T04-search.md | **merged** 2026-11-17 | Reviewed; 58 + 143 tests. Alt+Space registers. Not verified live: any real power action, opening a file result, takeover-on |
 | T07 Harden (wave 4) | background builder (done) | merged to main as 3522e86 (squash of 9f4a186) | tasks/T07-harden.md | **merged** 2026-11-17 | Reviewed; 64 + 168 tests. Not verified: takeover-on recovery |
 | T08 Takeover feedback (wave 4) | `t08-feedback` (done) | squash of claude/feat-t08-5620f9 (633e0e9) | tasks/T08-takeover-feedback.md | **merged** 2026-11-17 | Reviewed (restore-vs-tick race and per-kind re-hide budget fixed); 68 + 183 tests. Not verified: takeover-on on both monitors, tint and rim by eye, light theme |
-| T09 Polish (wave 5) | starting | own worktree | tasks/T09-polish.md | **in progress** | Softer expand, stacked clock (DECISIONS #31) |
-| T10 Capture spike (M2 slice step 1) | starting | own worktree | tasks/T10-capture-spike.md | **in progress** | Borderless capture, cost per evaluation, busy score |
+| T09 Polish (wave 5) | `t09-polish` (done) | squash of claude/feat-t09-3b9c5b (173646a) | tasks/T09-polish.md | **merged** 2026-11-17 | 81 + 183 tests. Not verified: the feel by eye, 60 fps recording, reduced motion live |
+| T10 Capture spike (M2 slice step 1) | `t10-capture` (done) | squash of claude/feat-t10-ed8d26 (a901ab1) | tasks/T10-capture-spike.md | **merged** 2026-11-17 | Passed: GDI half-size, 7.8/16.4 ms, +0 MB, no border possible (DECISIONS #33) |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |

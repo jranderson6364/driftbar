@@ -45,16 +45,16 @@ Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) ar
 - **Search panel:** same glass, radius 20 px, width 560 px, opens 12 px above the dock; result rows 40 px tall.
 
 ## Motion and sound
-- **Expand (pill → dock):** 150 ms, `cubic-bezier(.2,.8,.2,1)`, width and height together from the pill's center. Contents fade in over the last 80 ms.
-- **Collapse:** starts 300 ms (DECISIONS #29) after the pointer leaves, takes 200 ms with the same curve.
+- **Expand (pill → dock):** 240 ms, `--ease-morph` `cubic-bezier(.3,.7,.4,1)`, width and height together from the pill's centre, moving from the first frame. The pill and dock contents **crossfade** (outgoing over the first 55%, incoming from 10% to 65%), so the capsule is never blank. Both stay centred in the capsule, so the pill's clock rides up as it grows (T09, DECISIONS #31).
+- **Collapse:** starts 300 ms (DECISIONS #29) after the pointer leaves, takes 200 ms on the same curve.
 - **Icon hover:** scale 1.00 → 1.08 in 120 ms. No bounce or spring, ever.
-- **Reduced motion** (Windows "Animation effects" off): opacity-only crossfades, no scale.
+- **Reduced motion** (Windows "Animation effects" off): the shape snaps and the contents crossfade over 120 ms; opacity only, no scale.
 - **Sound:** none.
 
 ## Never
 - Flicker, a blank frame or a white flash on reveal, expand or theme change (the "jank" complaint, measured on a 60 fps recording).
 - Layout shift when content changes: fixed widths for text slots, tabular numbers.
-- Animations longer than 200 ms, bounces, springs or overshoot.
+- Animations longer than 250 ms (the pill → dock expand is the one at 240 ms, DECISIONS #31), bounces, springs or overshoot.
 - Emoji as icons, or generic gradient blobs as decoration.
 - Heavy or stacked shadows. One soft shadow only.
 - Text below 11 px, or text that fails the legibility guard.
