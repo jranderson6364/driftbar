@@ -422,27 +422,74 @@ fn focused_now(app: &AppHandle) -> bool {
     window(app).and_then(|w| w.is_focused().map_err(|e| e.to_string())).unwrap_or(false)
 }
 
-/// Next to the dock's capsule: above it when the dock is low on its monitor, below it when high (M2 spots).
+/// Which side of the dock the panel opens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelSide {
+    Above,
+    Below,
+    RightOf,
+    LeftOf,
+}
+
+fn panel_side(spot: crate::dock_state::Spot) -> PanelSide {
+    use crate::dock_state::Spot::*;
+    match spot {
+        BottomLeft | BottomMiddle | BottomRight => PanelSide::Above,
+        TopLeft | TopMiddle | TopRight => PanelSide::Below,
+        LeftMiddle => PanelSide::RightOf,
+        RightMiddle => PanelSide::LeftOf,
+    }
+}
+
+/// Where the panel goes (physical px), from the dock's capsule bounds on screen `c` = (x, y, w, h), the monitor's
+/// work area `wa` = (x, y, w, h), the panel size, the side, the gap, and the monitor scale `ms`.
+///
+/// The hotkey force-expands a pill at the same moment the panel opens, so the capsule may still be pill-sized here.
+/// The panel must clear the **expanded** dock: a pill's short side (under 42 logical px; pill 28, dock 56, both × the
+/// dock scale) is doubled before measuring, growing away from the screen edge the dock is anchored to. The long axis
+/// stays centred, which is how the pill and the dock share a centre (T14).
+fn panel_position(c: (f64, f64, f64, f64), wa: (f64, f64, f64, f64), panel: (f64, f64), side: PanelSide, gap: f64, ms: f64) -> (i32, i32) {
+    let (cx, cy, mut cw, mut ch) = c;
+    let (wx, wy, ww, wh) = wa;
+    let (pw, ph) = panel;
+    let pill = |short: f64| short < 42.0 * ms;
+    let (mut cx, mut cy) = (cx, cy);
+    match side {
+        PanelSide::Above if pill(ch) => { cy -= ch; ch *= 2.0; }
+        PanelSide::Below if pill(ch) => { ch *= 2.0; }
+        PanelSide::RightOf if pill(cw) => { cw *= 2.0; }
+        PanelSide::LeftOf if pill(cw) => { cx -= cw; cw *= 2.0; }
+        _ => {}
+    }
+    let (x, y) = match side {
+        PanelSide::Above => (cx + (cw - pw) / 2.0, cy - gap - ph),
+        PanelSide::Below => (cx + (cw - pw) / 2.0, cy + ch + gap),
+        PanelSide::RightOf => (cx + cw + gap, cy + (ch - ph) / 2.0),
+        PanelSide::LeftOf => (cx - gap - pw, cy + (ch - ph) / 2.0),
+    };
+    let x = x.clamp(wx, (wx + ww - pw).max(wx));
+    let y = y.clamp(wy, (wy + wh - ph).max(wy));
+    (x.round() as i32, y.round() as i32)
+}
+
+/// Next to the dock wherever it is (M2): above a bottom dock, below a top dock, beside a side dock, clear of the
+/// dock's expanded size, inside the dock's monitor.
 fn place(app: &AppHandle, w: &WebviewWindow) -> Result<(), String> {
-    let scale = w.scale_factor().map_err(|e| e.to_string())?;
     let size = w.outer_size().map_err(|e| e.to_string())?;
-    // Next to the dock's capsule(s) on screen (T14: the dock window is a larger box, not the capsule). Above a dock
-    // in the lower half of its monitor, below one in the upper half; kept inside that monitor's work area.
-    let (x, y) = match crate::glide::capsule_on_screen() {
-        Some(c) => {
-            let gap = (GAP_ABOVE_DOCK * scale).round() as i32;
-            let (cx, cy, cw, ch) = (c.x.round() as i32, c.y.round() as i32, c.w.round() as i32, c.h.round() as i32);
+    let (x, y) = match (crate::glide::capsule_on_screen(), crate::glide::snapshot()) {
+        (Some(c), Some(ev)) => {
             let mon = app.monitor_from_point(c.x + c.w / 2.0, c.y + c.h / 2.0).ok().flatten().or_else(|| app.primary_monitor().ok().flatten());
-            let (wx, wy, ww, wh) = match &mon {
-                Some(m) => (m.work_area().position.x, m.work_area().position.y, m.work_area().size.width as i32, m.work_area().size.height as i32),
-                None => (cx, cy - 10_000, cw, 20_000),
+            let (wa, ms) = match &mon {
+                Some(m) => {
+                    let a = m.work_area();
+                    ((a.position.x as f64, a.position.y as f64, a.size.width as f64, a.size.height as f64), m.scale_factor())
+                }
+                None => ((c.x - 10_000.0, c.y - 10_000.0, 20_000.0, 20_000.0), 1.0),
             };
-            let x = (cx + (cw - size.width as i32) / 2).clamp(wx, (wx + ww - size.width as i32).max(wx));
-            let lower = cy + ch / 2 > wy + wh / 2;
-            let y = if lower { cy - gap - size.height as i32 } else { cy + ch + gap };
-            (x, y.clamp(wy, (wy + wh - size.height as i32).max(wy)))
+            panel_position((c.x, c.y, c.w, c.h), wa, (size.width as f64, size.height as f64), panel_side(ev.spot), GAP_ABOVE_DOCK * ms, ms)
         }
-        None => {
+        _ => {
+            let scale = w.scale_factor().map_err(|e| e.to_string())?;
             let mon = app.primary_monitor().map_err(|e| e.to_string())?.ok_or("no primary monitor")?;
             let wa = mon.work_area();
             (wa.position.x + (wa.size.width as i32 - size.width as i32) / 2, wa.position.y + wa.size.height as i32 - size.height as i32 - (80.0 * scale) as i32)
@@ -832,6 +879,55 @@ mod sys {
 
 #[cfg(test)]
 mod tests {
+
+    // Search panel placement next to a moving dock (M2; Jason: at a top spot the panel covered the dock).
+    const WA: (f64, f64, f64, f64) = (0.0, 0.0, 1920.0, 1080.0);
+    const PANEL: (f64, f64) = (560.0, 400.0);
+
+    #[test]
+    fn a_top_pill_is_cleared_at_its_expanded_height() {
+        // Top-middle pill 28 px tall at y 12: it expands to 56, so the panel starts at 12 + 56 + 12.
+        let (_, y) = panel_position((900.0, 12.0, 120.0, 28.0), WA, PANEL, PanelSide::Below, 12.0, 1.0);
+        assert_eq!(y, 80);
+        // An already-full dock isn't doubled.
+        let (_, y) = panel_position((600.0, 12.0, 720.0, 56.0), WA, PANEL, PanelSide::Below, 12.0, 1.0);
+        assert_eq!(y, 80);
+    }
+
+    #[test]
+    fn a_bottom_pill_is_cleared_upward() {
+        // Bottom pill at y 1040 (bottom edge 1068): expanded top is 1012, so the panel bottom is 1000.
+        let (_, y) = panel_position((900.0, 1040.0, 120.0, 28.0), WA, PANEL, PanelSide::Above, 12.0, 1.0);
+        assert_eq!(y, 1000 - 400);
+    }
+
+    #[test]
+    fn a_side_dock_gets_the_panel_beside_it_never_over_it() {
+        // Right-middle pair, 56 wide at x 1852: the panel goes left of it.
+        let (x, _) = panel_position((1852.0, 159.0, 56.0, 762.0), WA, PANEL, PanelSide::LeftOf, 12.0, 1.0);
+        assert_eq!(x, 1852 - 12 - 560);
+        // Left-middle vertical pill 28 wide at x 12: cleared at its expanded 56.
+        let (x, _) = panel_position((12.0, 500.0, 28.0, 72.0), WA, PANEL, PanelSide::RightOf, 12.0, 1.0);
+        assert_eq!(x, 12 + 56 + 12);
+    }
+
+    #[test]
+    fn the_pill_threshold_scales_with_the_monitor() {
+        // m1 at 175% with the 0.8 dock scale: pill 28 × 0.8 × 1.75 = 39.2 (pill), full 78.4 (not a pill).
+        let wa = (-2880.0, -435.0, 2880.0, 1800.0);
+        let (_, y) = panel_position((-1500.0, -414.0, 200.0, 39.2), wa, (980.0, 700.0), PanelSide::Below, 21.0, 1.75);
+        assert_eq!(y, (-414.0f64 + 78.4 + 21.0).round() as i32);
+        let (_, y) = panel_position((-1500.0, -414.0, 1200.0, 78.4), wa, (980.0, 700.0), PanelSide::Below, 21.0, 1.75);
+        assert_eq!(y, (-414.0f64 + 78.4 + 21.0).round() as i32);
+    }
+
+    #[test]
+    fn every_spot_has_a_side() {
+        use crate::dock_state::Spot::*;
+        for (spot, side) in [(BottomMiddle, PanelSide::Above), (TopLeft, PanelSide::Below), (LeftMiddle, PanelSide::RightOf), (RightMiddle, PanelSide::LeftOf)] {
+            assert_eq!(panel_side(spot), side);
+        }
+    }
     use super::*;
 
     fn app(id: &str, name: &str) -> AppEntry {
