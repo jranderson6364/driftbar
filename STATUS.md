@@ -21,7 +21,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | S Spec | Yes, approved by Jason | 2026-11-17 |
 | K Style board (vertical dock) | Yes: Jason picked B Split (DECISIONS #34) | 2026-11-17 |
 | V Slice (borderless capture, glide, vertical capsule) | Yes: capture (T10), glide incl. monitor crossing (T12) and B's two-capsule split (T13) passed; glide and split approved by Jason by eye | 2026-11-17 |
-| W Waves (T14 → T15/T16 → T17) | Waves 1–2 merged; T17 next | |
+| W Waves (T14 → T15/T16 → T17) | Waves 1–2 merged and tried by Jason; wave 3 (T17) running | |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
@@ -42,6 +42,8 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T14 Foundation (M2 wave 1) | `t14-foundation` (done) | squash of claude/feat-t14-2535bf (8dc349f) | tasks/T14-foundation.md | **merged** 2026-11-17 | 89 + 225 tests; place test 0 mismatches; resting RAM 107–119 MB (per-orientation box). Lead fix: search opens beside the capsule. Not verified by eye: the orientation-change resize |
 | T15 Placement (M2 wave 2) | `t15-placement` (done) | squash of claude/feat-t15-f7ca9f (8ee7072) | tasks/T15-placement.md | **merged** 2026-11-17 | Idle 99 MB; m1 pair 122 MB. Gaps listed in handoff. Not verified: choices by eye |
 | T16 Vertical layout (M2 wave 2) | `t16-vertical` (done) | squash of claude/feat-t16-685050 (91f1b4b) | tasks/T16-vertical-layout.md | **merged** 2026-11-17 | Plus teleport (#36), 0.8× on m1 (#37), compact music (#38). Not verified by eye |
+| Lead fixes after wave 2 | Lead + `t16-vertical` | main 336a9cc (search beside the expanded dock), f579ab8 (teleport decides the mode first) | | **merged, verified by Jason** | Both bugs from Jason's first run fixed and checked live |
+| T17 Drag and menu (M2 wave 3) | starting | own worktree | tasks/T17-drag-menu.md | **in progress** | Drag to place (Fixed), Auto placement menu, reduced motion |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
