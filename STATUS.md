@@ -11,7 +11,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | S Spec (SPEC.md + acceptance) | Yes, approved by Jason | 2026-11-16 |
 | K Skeleton (run, test, secrets) | Yes: `scripts\dev.ps1` opens the window; `npm test` 3 web + 1 Rust pass; `npm run check` clean | 2026-11-16 |
 | V Vertical slice on target | Yes: dock, pill and taskbar takeover verified on Jason's PC (T01, ba7fa5b). Open: 60 fps reveal recording; blur parked (no DWM blur on this PC) | 2026-11-17 |
-| W Waves (milestone 1) | **Not yet met:** takeover-on test with Jason passed on the main monitor (checks 1–5); his other monitor still shows a taskbar → T08 | |
+| W Waves (milestone 1) | Yes: takeover-on device test with Jason passed on both monitors after T08 (taskbars hidden, pill, fullscreen, status clicks, quit restores; darker dock, softer rim, 300 ms collapse approved by eye) | 2026-11-17 |
 | H Harden (review, regressions) | | |
 | R Ship + retro | | |
 
@@ -30,6 +30,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 ## Builds on device
 | Tag | Date | What changed | Test result |
 |---|---|---|---|
+| (untagged) main 6796360, release, **takeover ON** | 2026-11-17 | T08: second taskbar, 300 ms collapse, darker dock, softer rim | Both monitors: no taskbar (log: secondary taskbars hidden=1; re-hide summaries, nothing skipped); new look and collapse approved by Jason ("Looks great") |
 | (untagged) main 3522e86, release, **takeover ON** | 2026-11-17 | Device test with Jason | Main monitor: taskbar never appeared (bottom edge, Win key); Codex, Spotify, VS Code maximized gave the pill; YouTube fullscreen hid the dock and pill; all four status clicks opened the right place; quit restored auto-hide. Log re-hid the tray about every 5 s during the flyout clicks, not seen by Jason. **Other monitor: taskbar still visible** (T08) |
 | (untagged) main 3522e86, release, no-takeover | 2026-11-17 | M1 + T07 hardening | 5 min idle: **105.4 MB**, **0.000% CPU**; Backdrop glass; dock ready 114 ms (deadline 5 s, takeover kept); Alt+Space registered; taskbar untouched. Takeover-on NOT tested |
 | (untagged) main 5aaece8, release, no-takeover | 2026-11-17 | All of M1 (T01–T06) integrated | 10 min idle: **108.6 MB** private WS across 8 processes, **0.000% CPU**/60 s; glass Backdrop (real blur); dock shown 117 ms after launch; hotkey Alt+Space registered; 223-app index in 600 ms; taskbar untouched. Takeover-on NOT tested |

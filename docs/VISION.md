@@ -51,5 +51,9 @@
 | 2026-11-16 | Weather, screen time, focus timer widgets | |
 | 2026-11-16 | Hosting real tray icons | |
 | 2026-11-16 | Sharing or releasing Driftbar to others | |
+| 2026-11-17 | **Dock follows the active monitor:** when Jason is actively working on the other monitor, the dock moves there (with a smooth move animation) | |
+| 2026-11-17 | **Smart placement:** each time a window opens or moves, pick the freest spot for the dock (bottom middle, bottom left/right, the right side, or the top), with a smooth move animation. Jason suggested a tiny ML model; a heuristic on window rectangles may do it (to decide at Spec) | |
+| 2026-11-17 | Softer expand animation (the current one "seems a tiny bit harsh") | |
+| 2026-11-17 | Clock: stack the time over the date | |
 | 2026-11-16 | Fallback surface when Windows Transparency effects are off (detect `EnableTransparency=0`, draw a solid token surface instead of a broken box) | |
 | 2026-11-17 | Real blur: DWM draws no blur anywhere on this PC (Start menu solid) even after the Intel driver update to 32.0.101.7092, a restart, and Power mode Balanced. Suspects: leftover Windows10Debloater / WinUtil damage. Ruled out 2026-11-17: WinUtil/Windows10Debloater visual, overlay, policy and service tweaks (all at defaults), activation, energy saver, remote session, DWM GPU use (3D engine active). Next tries, in order: Win+Ctrl+Shift+B graphics reset; a clean test user account (per-user vs system-wide); `sfc /scannow` + `DISM /Online /Cleanup-Image /RestoreHealth`; Windows Update repair-reinstall. Then `scripts\glass-check.ps1`. The capsule backdrop (route B) is built and opt-in via `DRIFTBAR_GLASS=backdrop` | Resolved 2026-11-17: Jason fixed system blur; capsule backdrop verified by eye (DECISIONS #20) |
