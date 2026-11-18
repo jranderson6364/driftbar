@@ -180,7 +180,7 @@
         // Starting hidden (a fullscreen app in front) never calls dockReady, so report ready here. Otherwise the
         // backend marks ready inside dock_ready, once the window is really shown (a failed show restores the taskbar).
         if (hidden) void dockStartup(null);
-        void windowReady(`dock (data-glass=${document.documentElement.dataset.glass})`);
+        void windowReady(`dock (data-glass=${document.documentElement.dataset.glass}, collapse-delay=${parseMs(tok("--t-collapse-delay"))}ms)`);
       } catch (e) {
         // The backend restores the taskbar on this report (and would at its deadline anyway).
         void dockStartup(String(e)).catch(() => {});
@@ -240,7 +240,7 @@
     bottom: 0;
     box-sizing: border-box;
     overflow: hidden;
-    background: linear-gradient(180deg, var(--glass-top), var(--glass-bottom));
+    background: linear-gradient(180deg, var(--dock-glass-top), var(--dock-glass-bottom));
     border: 1px solid var(--rim);
     /* No outer --shadow: the window is clipped to this capsule, so it would be cut off (see handoff). */
     box-shadow: inset 0 1px 0 var(--rim-inner);

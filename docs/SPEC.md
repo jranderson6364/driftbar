@@ -24,7 +24,7 @@ All UI follows `docs/STYLE.md` (written in phase K from the variation board). Th
   - **dock:** transparent, undecorated, always on top, skip-taskbar, acrylic blur. It resizes between pill and full dock.
   - **search:** opened on demand above the dock, closes on blur.
 - **Rust modules** (`src-tauri/src/`), each one owned by one task, exposing Tauri commands and events:
-  - `taskbar`: auto-hide via `SHAppBarMessage` plus hiding the primary `Shell_TrayWnd` window while running (explorer is never killed). Save and restore the original state; crash recovery on the next launch.
+  - `taskbar`: auto-hide via `SHAppBarMessage` plus hiding every taskbar window (`Shell_TrayWnd` and each `Shell_SecondaryTrayWnd`, DECISIONS #28) while running (explorer is never killed). Save and restore the original state; crash recovery on the next launch.
   - `windows`: enumerate top-level app windows (EnumWindows plus filtering), group them by app (AUMID or exe path), WinEvent hooks for create/destroy/foreground/move, a maximized/fullscreen check on the primary monitor, focus, minimize, restore.
   - `dock_state`: the full/pill/hidden state machine, fed by `windows`, hover and the hotkey.
   - `apps`: index Start menu apps (Start menu `.lnk` folders plus `shell:AppsFolder` for Store apps), icon extraction to PNG, launching.

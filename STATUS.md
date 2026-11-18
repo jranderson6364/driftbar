@@ -25,7 +25,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T06 System (wave 2) | background builder (done) | merged to main (squash of aded9b5) | tasks/T06-system.md | **merged** 2026-11-17 | Reviewed; 14 + 92 tests. Not verified live: autostart, real YouTube/game, takeover-on (check Codex, Spotify, VS Code maximized give the pill) |
 | T04 Search (wave 3) | background builder (done) | merged to main (squash of 22e9906) | tasks/T04-search.md | **merged** 2026-11-17 | Reviewed; 58 + 143 tests. Alt+Space registers. Not verified live: any real power action, opening a file result, takeover-on |
 | T07 Harden (wave 4) | background builder (done) | merged to main as 3522e86 (squash of 9f4a186) | tasks/T07-harden.md | **merged** 2026-11-17 | Reviewed; 64 + 168 tests. Not verified: takeover-on recovery |
-| T08 Takeover feedback (wave 4) | not started | `feat/T08` | tasks/T08-takeover-feedback.md | **ready** | Second-monitor taskbar hidden (#28), 300 ms collapse (#29), dock uses the search panel's darker look (#30) |
+| T08 Takeover feedback (wave 4) | `t08-feedback` (done) | squash of claude/feat-t08-5620f9 (633e0e9) | tasks/T08-takeover-feedback.md | **merged** 2026-11-17 | Reviewed (restore-vs-tick race and per-kind re-hide budget fixed); 68 + 183 tests. Not verified: takeover-on on both monitors, tint and rim by eye, light theme |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |

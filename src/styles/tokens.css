@@ -4,8 +4,16 @@
   /* Surface (over native acrylic) */
   --glass-top: rgba(255, 255, 255, 0.22);
   --glass-bottom: rgba(255, 255, 255, 0.06);
-  --rim: rgba(255, 255, 255, 0.85);
-  --rim-inner: rgba(255, 255, 255, 0.9);
+  /* The dock's own surface (DECISIONS #30): the search panel's darker look over the capsule backdrop blur. The panel
+     has no native backdrop and always uses the data-glass="css" tint below; this is that tint made a little more
+     see-through so the real blur still shows. Tune by eye. */
+  --dock-glass-top: rgba(255, 255, 255, 0.78);
+  --dock-glass-bottom: rgba(246, 247, 250, 0.7);
+  /* Rim (DECISIONS #30): a glass highlight, not a drawn line. The 1 px border sits exactly on the aliased
+     SetWindowRgn cut, so it stays nearly clear (no stair-stepped white edge) and the inset top highlight, one pixel
+     inside the cut, carries the edge. Same values for the dock and the search panel in every glass mode. */
+  --rim: rgba(255, 255, 255, 0.22);
+  --rim-inner: rgba(255, 255, 255, 0.55);
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
 
   /* Content */
@@ -55,7 +63,7 @@
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --t-expand: 150ms;
   --t-collapse: 200ms;
-  --t-collapse-delay: 600ms;
+  --t-collapse-delay: 300ms; /* DECISIONS #29 */
   --t-hover: 120ms;
   --hover-scale: 1.08;
 }
@@ -64,8 +72,10 @@
   :root {
     --glass-top: rgba(255, 255, 255, 0.14);
     --glass-bottom: rgba(255, 255, 255, 0.04);
-    --rim: rgba(255, 255, 255, 0.5);
-    --rim-inner: rgba(255, 255, 255, 0.5);
+    --dock-glass-top: rgba(28, 30, 38, 0.74);
+    --dock-glass-bottom: rgba(18, 20, 26, 0.66);
+    --rim: rgba(255, 255, 255, 0.08);
+    --rim-inner: rgba(255, 255, 255, 0.16);
     --shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
     --text: #ffffff;
     --text-dim: rgba(255, 255, 255, 0.7);
@@ -90,14 +100,14 @@
 :root[data-glass="css"] {
   --glass-top: rgba(255, 255, 255, 0.86);
   --glass-bottom: rgba(246, 247, 250, 0.78);
-  --rim: rgba(255, 255, 255, 0.95);
-  --rim-inner: rgba(255, 255, 255, 1);
+  /* With no blur behind the dock, it is exactly the search panel (both themes). The rim is not overridden here,
+     so the softened --rim/--rim-inner above apply to the panel too. */
+  --dock-glass-top: var(--glass-top);
+  --dock-glass-bottom: var(--glass-bottom);
 }
 @media (prefers-color-scheme: dark) {
   :root[data-glass="css"] {
     --glass-top: rgba(28, 30, 38, 0.84);
     --glass-bottom: rgba(18, 20, 26, 0.76);
-    --rim: rgba(255, 255, 255, 0.32);
-    --rim-inner: rgba(255, 255, 255, 0.22);
   }
 }

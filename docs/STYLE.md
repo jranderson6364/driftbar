@@ -3,15 +3,17 @@
 Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) are kept on file as alternatives. Switching later should be a token swap, so **every value below lives in `src/styles/tokens.css`, and components never hardcode a color, radius, size or duration.**
 
 - **Reference image(s):** `docs/style/halo-blur-capsule.png` (the real dock with capsule blur, 2026-11-17), and `docs/style/variations.html`, card **C Halo** (open it in a browser; toggle the light/dark wallpaper). This mock uses CSS blur; the real dock uses Windows acrylic, so match the *feel*, not the pixels.
-- **Concept:** nearly clear glass with a bright rim. The wallpaper does the work; the dock is a thin, bright outline holding the content.
+- **Concept:** dark frosted glass with a soft top highlight (DECISIONS #30; was "nearly clear glass with a bright rim"). The blur does the work; the edge is a highlight, not a drawn line.
 
 ## Palette (theme follows Windows light/dark)
 | Token | Light theme | Dark theme | Use |
 |---|---|---|---|
-| `--glass-top` | `rgba(255,255,255,.22)` | `rgba(255,255,255,.14)` | Top of the surface gradient, over native acrylic |
+| `--dock-glass-top` | `rgba(255,255,255,.78)` | `rgba(28,30,38,.74)` | The dock's surface over the capsule blur: the search panel's darker look (DECISIONS #30) |
+| `--dock-glass-bottom` | `rgba(246,247,250,.70)` | `rgba(18,20,26,.66)` | Bottom of the dock's gradient |
+| `--glass-top` | `rgba(255,255,255,.22)` | `rgba(255,255,255,.14)` | Top of the native-glass surface gradient (in practice the search panel always uses the CSS-fallback tint: it has no backdrop) |
 | `--glass-bottom` | `rgba(255,255,255,.06)` | `rgba(255,255,255,.04)` | Bottom of the surface gradient |
-| `--rim` | `rgba(255,255,255,.85)` | `rgba(255,255,255,.50)` | 1 px outer border |
-| `--rim-inner` | `rgba(255,255,255,.90)` | `rgba(255,255,255,.50)` | 1 px top inner highlight |
+| `--rim` | `rgba(255,255,255,.22)` | `rgba(255,255,255,.08)` | 1 px outer border, nearly clear: it sits on the aliased window-region cut. One rim for the dock and panel in every glass mode |
+| `--rim-inner` | `rgba(255,255,255,.55)` | `rgba(255,255,255,.16)` | 1 px top inner highlight; carries the edge |
 | `--text` | `#10131a` | `#ffffff` | All text and glyphs |
 | `--text-dim` | `rgba(16,19,26,.65)` | `rgba(255,255,255,.70)` | Secondary lines (artist, date) |
 | `--separator` | `rgba(0,0,0,.14)` | `rgba(255,255,255,.25)` | 1 px dividers |
@@ -22,7 +24,7 @@ Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) ar
 | `--warn` | `#c27c0e` | `#f5b544` | Battery < 20% |
 | `--bad` | `#c9372c` | `#ff6b5e` | Battery < 10%, no network |
 
-**CSS-glass fallback** (no native blur): `:root[data-glass="css"]` in tokens.css raises the tint to 0.76–0.86 so text stays readable over white. The dock sets `data-glass` from the backend's glass choice.
+**CSS-glass fallback** (no native blur): `:root[data-glass="css"]` in tokens.css raises the tint to 0.76–0.86 so text stays readable over white. The dock sets `data-glass` from the backend's glass choice; in this mode the dock equals the search panel (`--dock-glass-* = --glass-*`).
 
 **Legibility guard:** clear glass over a busy wallpaper can make the text unreadable. If the contrast of `--text` against the sampled wallpaper behind the dock is below 4.5:1, raise the glass tint (`--glass-top`/`--glass-bottom` +0.15) rather than changing the text color. Text legibility always wins over transparency.
 
@@ -44,7 +46,7 @@ Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) ar
 
 ## Motion and sound
 - **Expand (pill → dock):** 150 ms, `cubic-bezier(.2,.8,.2,1)`, width and height together from the pill's center. Contents fade in over the last 80 ms.
-- **Collapse:** starts 600 ms after the pointer leaves, takes 200 ms with the same curve.
+- **Collapse:** starts 300 ms (DECISIONS #29) after the pointer leaves, takes 200 ms with the same curve.
 - **Icon hover:** scale 1.00 → 1.08 in 120 ms. No bounce or spring, ever.
 - **Reduced motion** (Windows "Animation effects" off): opacity-only crossfades, no scale.
 - **Sound:** none.

@@ -1,5 +1,5 @@
-//! Taskbar takeover (SPEC #11, DECISIONS #4): set auto-hide and hide the primary `Shell_TrayWnd` while
-//! Driftbar runs; restore both on every exit path; on the next launch after a crash, restore the saved
+//! Taskbar takeover (SPEC #11, DECISIONS #4, #28): set auto-hide and hide the primary `Shell_TrayWnd` and every
+//! secondary-monitor `Shell_SecondaryTrayWnd` while Driftbar runs; restore both on every exit path; on the next launch after a crash, restore the saved
 //! original first. Explorer is never killed.
 //!
 //! Write-ahead: `originalTaskbarAutoHide` and `takeoverActive: true` are saved to config.json *before*
@@ -57,12 +57,6 @@ pub fn decide_launch(known: Known, current_auto_hide: bool) -> Launch {
         Known::Saved(s) if s.active => Launch::TakeOver(LaunchPlan { restore_first: Some(s.original_auto_hide), original: s.original_auto_hide }),
         _ => Launch::TakeOver(LaunchPlan { restore_first: None, original: current_auto_hide }),
     }
-}
-
-/// The takeover may only be marked finished once the shell really shows the user's setting again.
-/// With no tray window (explorer down, signing out), leave `takeoverActive: true` for the next launch.
-pub fn restore_verified(tray_found: bool, tray_visible: bool, auto_hide_now: bool, original: bool) -> bool {
-    tray_found && tray_visible && auto_hide_now == original
 }
 
 pub fn read_saved(config: &Value) -> Known {
@@ -193,12 +187,13 @@ impl<T: Takeover> StartupGuard<T> {
 }
 
 // --- Re-entrant restore (T07 review) ------------------------------------------------------------------------------
-// A restore takes the saved original, then works for up to ~3 s (a 600 ms settle, a config save with a 2 s lock wait).
-// Another restore arriving meanwhile (the exit path while the deadline thread restores) must not see "nothing to do"
-// and let the process exit mid-restore: it waits, bounded, for the one in flight.
+// A restore takes the saved original, then works for up to ~3.1 s (a 600 ms settle, up to 2 × 250 ms retries when a
+// tray is still hidden (T08), a config save with a 2 s lock wait). Another restore arriving meanwhile (the exit path
+// while the deadline thread restores) must not see "nothing to do" and let the process exit mid-restore: it waits,
+// bounded, for the one in flight.
 
-/// The longest a second restore waits for the one in flight.
-pub const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The longest a second restore waits for the one in flight (covers the worst case above).
+pub const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestoreOutcome {
@@ -255,46 +250,322 @@ impl Default for RestoreGate {
     }
 }
 
+// --- Every taskbar, not only the primary (T08, DECISIONS #28) ------------------------------------------------------
+// Explorer draws one `Shell_TrayWnd` (primary monitor) plus one `Shell_SecondaryTrayWnd` per other monitor when
+// "Show my taskbar on all displays" is on (none when it's off: that's normal, not an error). The takeover hides all of
+// them, re-hides any explorer shows again (including a new one for a monitor plugged in), and a restore only counts
+// once all of them are visible again. The decisions are pure and run against a [`TrayShell`]; the real shell is the
+// Win32 one in `mod win`, the tests use a fake (never Jason's real taskbar).
+
+pub const PRIMARY_TRAY_CLASS: &str = "Shell_TrayWnd";
+pub const SECONDARY_TRAY_CLASS: &str = "Shell_SecondaryTrayWnd";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayKind {
+    Primary,
+    Secondary,
+}
+
+/// Which taskbar a window class is, if any, straight from `GetClassNameW`'s UTF-16 buffer (no allocation per event).
+/// Exact and case-sensitive: these are explorer's registered class names.
+pub fn tray_kind_wide(class: &[u16]) -> Option<TrayKind> {
+    if class.iter().copied().eq(PRIMARY_TRAY_CLASS.encode_utf16()) {
+        Some(TrayKind::Primary)
+    } else if class.iter().copied().eq(SECONDARY_TRAY_CLASS.encode_utf16()) {
+        Some(TrayKind::Secondary)
+    } else {
+        None
+    }
+}
+
+/// Re-hides allowed per second **per kind** (the primary has its own budget, so explorer re-showing a secondary over
+/// and over can't starve it). Past the budget a show is skipped (never ping-pong) and a sweep runs once that second
+/// is over, so nothing stays visible.
+pub const MAX_REHIDES_PER_SEC: u32 = 20;
+
+/// The one-shot timer that ends a second of re-hides: it logs the summary and, if anything was skipped, sweeps.
+/// It's armed on the first show of a second, so it always fires after that second is over.
+pub const REHIDE_SUMMARY_DELAY_MS: u32 = 1100;
+
+/// One second of re-hides, for the single summary log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RehideSummary {
+    pub second: u64,
+    pub rehid: [u32; 2],
+    pub skipped: [u32; 2],
+}
+
+impl RehideSummary {
+    pub fn line(&self) -> String {
+        format!(
+            "re-hid taskbars: primary {}, secondary {}; skipped primary {}, secondary {} (budget {MAX_REHIDES_PER_SEC}/s each{})",
+            self.rehid[0],
+            self.rehid[1],
+            self.skipped[0],
+            self.skipped[1],
+            if self.skipped != [0, 0] { "; sweeping once the second is over" } else { "" }
+        )
+    }
+    fn is_empty(&self) -> bool {
+        self.rehid == [0, 0] && self.skipped == [0, 0]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShowDecision {
+    /// Hide this window again now.
+    pub rehide: bool,
+    /// (Re)arm the one-shot summary timer: this is the first show of a new second.
+    pub arm_timer: bool,
+    /// The previous second's summary, to log now (it rolled over before its timer fired).
+    pub summary: Option<RehideSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimerDecision {
+    pub summary: Option<RehideSummary>,
+    /// Something was skipped since the last sweep: hide every tray now.
+    pub sweep: bool,
+}
+
+/// Per-second, per-kind re-hide budget. Pure: the caller passes the current second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RehideBudget {
+    cur: RehideSummary,
+    sweep_pending: bool,
+}
+
+const fn kind_index(kind: TrayKind) -> usize {
+    match kind {
+        TrayKind::Primary => 0,
+        TrayKind::Secondary => 1,
+    }
+}
+
+impl RehideBudget {
+    pub const fn new() -> Self {
+        RehideBudget { cur: RehideSummary { second: 0, rehid: [0, 0], skipped: [0, 0] }, sweep_pending: false }
+    }
+
+    /// A taskbar of `kind` was shown while taken over (and not restoring), during second `now`.
+    pub fn on_show(&mut self, kind: TrayKind, now: u64) -> ShowDecision {
+        let mut d = ShowDecision { rehide: false, arm_timer: false, summary: None };
+        if now != self.cur.second {
+            if !self.cur.is_empty() {
+                d.summary = Some(self.cur);
+            }
+            self.cur = RehideSummary { second: now, ..Default::default() };
+            d.arm_timer = true;
+        }
+        let k = kind_index(kind);
+        if self.cur.rehid[k] < MAX_REHIDES_PER_SEC {
+            self.cur.rehid[k] += 1;
+            d.rehide = true;
+        } else {
+            self.cur.skipped[k] += 1;
+            self.sweep_pending = true;
+        }
+        d
+    }
+
+    /// The summary timer fired (always after the second it was armed in): flush the summary, sweep if anything was
+    /// skipped. Counting starts fresh with the next show.
+    pub fn on_timer(&mut self) -> TimerDecision {
+        let summary = (!self.cur.is_empty()).then_some(self.cur);
+        self.cur = RehideSummary { second: self.cur.second, ..Default::default() };
+        let sweep = std::mem::take(&mut self.sweep_pending);
+        TimerDecision { summary, sweep }
+    }
+}
+
+/// The taskbar windows the shell has right now, behind a trait so hide/restore decisions are tested with a fake.
+pub trait TrayShell {
+    type Handle: Copy;
+    /// Every taskbar window: the primary (if explorer has one) and each secondary.
+    fn trays(&self) -> Vec<(TrayKind, Self::Handle)>;
+    fn is_visible(&self, h: Self::Handle) -> bool;
+    fn show(&self, h: Self::Handle);
+    fn hide(&self, h: Self::Handle);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HideReport {
+    /// A primary `Shell_TrayWnd` exists (and is now hidden). False while explorer has no tray yet.
+    pub primary: bool,
+    /// Secondary taskbars found (and now hidden). 0 when "Show my taskbar on all displays" is off.
+    pub secondaries: usize,
+    /// How many of them were visible and got hidden by this call.
+    pub newly_hidden: usize,
+}
+
+/// Hides every taskbar window. Never fails: no tray at all is reported, not an error.
+pub fn hide_trays<S: TrayShell>(shell: &S) -> HideReport {
+    let mut r = HideReport::default();
+    for (kind, h) in shell.trays() {
+        match kind {
+            TrayKind::Primary => r.primary = true,
+            TrayKind::Secondary => r.secondaries += 1,
+        }
+        if shell.is_visible(h) {
+            shell.hide(h);
+            r.newly_hidden += 1;
+        }
+    }
+    r
+}
+
+/// Shows every taskbar window (restore and crash recovery). Returns how many there were.
+pub fn show_trays<S: TrayShell>(shell: &S) -> usize {
+    let trays = shell.trays();
+    for &(_, h) in &trays {
+        shell.show(h);
+    }
+    trays.len()
+}
+
+/// What a restore reads back from the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrayCheck {
+    pub primary_found: bool,
+    pub primary_visible: bool,
+    pub secondaries: usize,
+    pub secondaries_hidden: usize,
+}
+
+pub fn check_trays<S: TrayShell>(shell: &S) -> TrayCheck {
+    let mut c = TrayCheck { primary_found: false, primary_visible: false, secondaries: 0, secondaries_hidden: 0 };
+    for (kind, h) in shell.trays() {
+        let visible = shell.is_visible(h);
+        match kind {
+            TrayKind::Primary => {
+                c.primary_found = true;
+                c.primary_visible |= visible;
+            }
+            TrayKind::Secondary => {
+                c.secondaries += 1;
+                if !visible {
+                    c.secondaries_hidden += 1;
+                }
+            }
+        }
+    }
+    c
+}
+
+/// The takeover may only be marked finished once the shell really shows the user's setting again: the primary tray
+/// exists and is visible, **no secondary tray is still hidden**, and auto-hide reads back as the original.
+/// With no tray window (explorer down, signing out), leave `takeoverActive: true` for the next launch.
+pub fn restore_verified(c: TrayCheck, auto_hide_now: bool, original: bool) -> bool {
+    c.primary_found && c.primary_visible && c.secondaries_hidden == 0 && auto_hide_now == original
+}
+
+/// Extra show-and-check rounds after the first check fails (explorer can re-hide a tray for a moment after a state
+/// change), and the pause before each. Bounded: the panic hook and end-session run this path.
+pub const RESTORE_RETRIES: u32 = 2;
+pub const RESTORE_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreStep {
+    /// Verified: save `takeoverActive: false`.
+    Done,
+    /// Not yet: pause, re-apply the original auto-hide if it reads back wrong, show the trays again, check again.
+    Retry { reapply_auto_hide: bool },
+    /// Still not verified after every retry: keep `takeoverActive: true` so the next launch restores.
+    GiveUp,
+}
+
+/// After check number `attempt` (0 = the first check, after the settle) read back `c` and `auto_hide_now`.
+pub fn restore_step(c: TrayCheck, auto_hide_now: bool, original: bool, attempt: u32) -> RestoreStep {
+    if restore_verified(c, auto_hide_now, original) {
+        RestoreStep::Done
+    } else if attempt < RESTORE_RETRIES {
+        RestoreStep::Retry { reapply_auto_hide: auto_hide_now != original }
+    } else {
+        RestoreStep::GiveUp
+    }
+}
+
 #[cfg(windows)]
 pub use win::{apply, restore};
 
 #[cfg(windows)]
 mod win {
     use super::{
-        ConfigRead, Launch, LaunchPlan, RESTORE_WAIT, RestoreGate, RestoreOutcome, Saved, decide_launch, known_from, log, restore_verified, saved_entries,
-        takeover_disabled_by_env,
+        ConfigRead, HideReport, Launch, LaunchPlan, REHIDE_SUMMARY_DELAY_MS, RESTORE_RETRY_PAUSE, RESTORE_WAIT, RehideBudget, RestoreGate, RestoreOutcome,
+        RestoreStep, Saved, TrayKind, TrayShell, check_trays, decide_launch, hide_trays, known_from, log, restore_step, saved_entries, show_trays,
+        takeover_disabled_by_env, tray_kind_wide,
     };
     use crate::config;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+    use std::sync::{Mutex, MutexGuard};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::time::Duration;
     use win32::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use win32::Win32::System::LibraryLoader::GetModuleHandleW;
     use win32::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
     use win32::Win32::UI::Shell::{ABM_GETSTATE, ABM_SETSTATE, APPBARDATA, SHAppBarMessage};
     use win32::Win32::UI::WindowsAndMessaging::{
-        CHILDID_SELF, CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_OBJECT_SHOW, FindWindowExW, FindWindowW, GetMessageW,
+        CHILDID_SELF, CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_OBJECT_SHOW, FindWindowExW, FindWindowW, GetClassNameW, GetMessageW,
         GetWindowThreadProcessId, IsWindowVisible, KillTimer, MSG, OBJID_WINDOW, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
-        SW_SHOWNA, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_ENDSESSION,
+        SW_SHOWNA, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE, WM_ENDSESSION,
         WM_QUERYENDSESSION, WM_TIMER, WNDCLASSW, WS_POPUP,
     };
     use win32::core::{PCWSTR, w};
 
     const ABS_AUTOHIDE: u32 = 0x1;
     const REHIDE_TIMER: usize = 1;
-    const REHIDE_TICKS: u32 = 12; // 12 × 500 ms after TaskbarCreated
-    const MAX_REHIDES_PER_SEC: u32 = 20; // ping-pong guard
+    const REHIDE_TICKS: u32 = 12; // 12 × 500 ms after TaskbarCreated or a display change
+    const SUMMARY_TIMER: usize = 2; // one-shot: end of a second of re-hides (summary log + sweep)
 
     /// The user's original auto-hide while a takeover is active; None when not taken over.
     static ORIGINAL: Mutex<Option<bool>> = Mutex::new(None);
     static RESTORING: AtomicBool = AtomicBool::new(false);
+    /// The primary tray last seen: a different handle means a new explorer process (re-arm the show hook).
     static TRAY: AtomicIsize = AtomicIsize::new(0);
     static SHOW_HOOK: AtomicIsize = AtomicIsize::new(0);
     static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
     static TICKS_LEFT: AtomicU32 = AtomicU32::new(0);
-    static REHIDE_SECOND: AtomicU64 = AtomicU64::new(0);
-    static REHIDE_COUNT: AtomicU32 = AtomicU32::new(0);
+    static BUDGET: Mutex<RehideBudget> = Mutex::new(RehideBudget::new());
     static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+    /// The watcher window (owns the burst and summary timers), once created.
+    static WATCHER: AtomicIsize = AtomicIsize::new(0);
+
+    /// Every takeover-side shell write (a re-hide on show, a burst tick, the sweep) runs under this lock and re-checks
+    /// "taken over and not restoring" inside it. The restore flips RESTORING under the same lock before its first
+    /// write, so a tick can never land between the restore's writes and undo `set_auto_hide(orig)` (T08 review).
+    static SHELL_WRITE: Mutex<()> = Mutex::new(());
+
+    thread_local! {
+        /// This thread already holds SHELL_WRITE. ShowWindow on explorer's windows can dispatch incoming sent messages
+        /// and out-of-context WinEvent callbacks (on_show, WM_ENDSESSION → restore) on this same thread while we wait;
+        /// those run inside the held lock instead of deadlocking on it.
+        static HOLDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Runs `f` under the takeover-write lock (re-entrant on the same thread).
+    fn with_shell_write<T>(f: impl FnOnce() -> T) -> T {
+        if HOLDING.with(|h| h.get()) {
+            return f();
+        }
+        let _g: MutexGuard<'static, ()> = SHELL_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        struct Release;
+        impl Drop for Release {
+            fn drop(&mut self) {
+                HOLDING.with(|h| h.set(false));
+            }
+        }
+        HOLDING.with(|h| h.set(true));
+        let _r = Release;
+        f()
+    }
+
+    /// Takeover writes are allowed: taken over and no restore started. Call with `shell_write()` held.
+    fn may_write() -> bool {
+        !RESTORING.load(Ordering::SeqCst) && original_guard().is_some()
+    }
+
+    fn now_second() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    }
 
     fn primary_tray() -> HWND {
         unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.unwrap_or_default()
@@ -319,30 +590,57 @@ mod win {
         }
     }
 
-    fn show_all_trays() {
-        for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
-            let mut h = HWND::default();
-            while let Ok(next) = unsafe { FindWindowExW(None, Some(h), class, PCWSTR::null()) } {
-                if next.0.is_null() {
-                    break;
+    /// The real taskbars: every top-level window of either tray class.
+    struct Win32Shell;
+
+    impl TrayShell for Win32Shell {
+        type Handle = HWND;
+        fn trays(&self) -> Vec<(TrayKind, HWND)> {
+            let mut out = Vec::new();
+            for (kind, class) in [(TrayKind::Primary, w!("Shell_TrayWnd")), (TrayKind::Secondary, w!("Shell_SecondaryTrayWnd"))] {
+                let mut h = HWND::default();
+                while let Ok(next) = unsafe { FindWindowExW(None, Some(h), class, PCWSTR::null()) } {
+                    if next.0.is_null() {
+                        break;
+                    }
+                    out.push((kind, next));
+                    h = next;
                 }
-                let _ = unsafe { ShowWindow(next, SW_SHOWNA) };
-                h = next;
             }
+            out
+        }
+        fn is_visible(&self, h: HWND) -> bool {
+            unsafe { IsWindowVisible(h) }.as_bool()
+        }
+        fn show(&self, h: HWND) {
+            let _ = unsafe { ShowWindow(h, SW_SHOWNA) };
+        }
+        fn hide(&self, h: HWND) {
+            let _ = unsafe { ShowWindow(h, SW_HIDE) };
         }
     }
 
-    /// Hides the primary tray and remembers its handle for the show hook. Returns false if there's no tray yet.
-    fn hide_primary_tray() -> bool {
+    fn show_all_trays() {
+        show_trays(&Win32Shell);
+    }
+
+    /// Hides every tray (primary and secondaries) and remembers the primary's handle for the show hook.
+    fn hide_all_trays() -> HideReport {
         let tray = primary_tray();
-        if tray.0.is_null() {
-            return false;
+        if !tray.0.is_null() {
+            TRAY.store(tray.0 as isize, Ordering::SeqCst);
         }
-        TRAY.store(tray.0 as isize, Ordering::SeqCst);
-        if unsafe { IsWindowVisible(tray) }.as_bool() {
-            let _ = unsafe { ShowWindow(tray, SW_HIDE) };
+        hide_trays(&Win32Shell)
+    }
+
+    /// Which taskbar a window is, by its class name (None for any other window).
+    fn tray_kind_of(hwnd: HWND) -> Option<TrayKind> {
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+        if n <= 0 {
+            return None;
         }
-        true
+        tray_kind_wide(&buf[..n as usize])
     }
 
     /// The user's original while a takeover is active. Poison-safe: a panic elsewhere must never stop a restore.
@@ -401,8 +699,13 @@ mod win {
         }
         *original_guard() = Some(original);
         set_auto_hide(true);
-        let hidden = hide_primary_tray();
-        log(&format!("takeover applied: original auto-hide={original}, auto-hide now={}, tray hidden={hidden}", get_auto_hide()));
+        let r = hide_all_trays();
+        log(&format!(
+            "takeover applied: original auto-hide={original}, auto-hide now={}, tray hidden={}, secondary taskbars hidden={} (0 = one display, or 'Show my taskbar on all displays' off)",
+            get_auto_hide(),
+            r.primary,
+            r.secondaries
+        ));
         start_watcher();
     }
 
@@ -421,7 +724,9 @@ mod win {
     static GATE: RestoreGate = RestoreGate::new();
 
     fn restore_original(orig: bool) {
-        RESTORING.store(true, Ordering::SeqCst);
+        // Under the takeover-write lock: a tick or re-hide already writing finishes first, and every later one sees
+        // RESTORING and writes nothing.
+        with_shell_write(|| RESTORING.store(true, Ordering::SeqCst));
         let hook = SHOW_HOOK.swap(0, Ordering::SeqCst);
         if hook != 0 {
             let _ = unsafe { UnhookWinEvent(HWINEVENTHOOK(hook as _)) };
@@ -430,20 +735,40 @@ mod win {
         set_auto_hide(orig);
         // Explorer toggles the tray's visibility briefly after a state change (seen while testing the script).
         std::thread::sleep(Duration::from_millis(600));
-        show_all_trays();
-        let tray = primary_tray();
-        let found = !tray.0.is_null();
-        let visible = found && unsafe { IsWindowVisible(tray) }.as_bool();
-        let now = get_auto_hide();
-        if restore_verified(found, visible, now, orig) {
-            match save_on_exit(Saved { original_auto_hide: orig, active: false }) {
-                Ok(()) => log(&format!("restored: auto-hide={now}, tray visible={visible}")),
-                Err(e) => log(&format!("restored (auto-hide={now}, tray visible) but saving takeoverActive=false failed ({e}); next launch will restore again")),
+        // Show every tray, then check them all; one still hidden (primary or secondary) is retried, bounded.
+        let mut attempt = 0;
+        loop {
+            show_all_trays();
+            let c = check_trays(&Win32Shell);
+            let now = get_auto_hide();
+            let detail = format!(
+                "tray found={}, visible={}, secondary taskbars={} ({} still hidden), auto-hide={now}, wanted {orig}",
+                c.primary_found, c.primary_visible, c.secondaries, c.secondaries_hidden
+            );
+            match restore_step(c, now, orig, attempt) {
+                RestoreStep::Done => {
+                    match save_on_exit(Saved { original_auto_hide: orig, active: false }) {
+                        Ok(()) => log(&format!("restored: {detail}")),
+                        Err(e) => log(&format!("restored ({detail}) but saving takeoverActive=false failed ({e}); next launch will restore again")),
+                    }
+                    return;
+                }
+                RestoreStep::Retry { reapply_auto_hide } => {
+                    log(&format!(
+                        "restore not verified yet ({detail}); {}showing the trays again",
+                        if reapply_auto_hide { "re-applying auto-hide and " } else { "" }
+                    ));
+                    if reapply_auto_hide {
+                        set_auto_hide(orig);
+                    }
+                    std::thread::sleep(RESTORE_RETRY_PAUSE);
+                    attempt += 1;
+                }
+                RestoreStep::GiveUp => {
+                    log(&format!("restore NOT verified ({detail}); leaving takeoverActive=true so the next launch restores"));
+                    return;
+                }
             }
-        } else {
-            log(&format!(
-                "restore NOT verified (tray found={found}, visible={visible}, auto-hide={now}, wanted {orig}); leaving takeoverActive=true so the next launch restores"
-            ));
         }
     }
 
@@ -462,41 +787,81 @@ mod win {
         SHOW_HOOK.store(hook.0 as isize, Ordering::SeqCst);
     }
 
+    /// Explorer showed one of its windows. Any taskbar, primary or secondary, is hidden again; matched by class, not
+    /// a remembered handle, so a new secondary for a monitor just plugged in is caught too.
     unsafe extern "system" fn on_show(_h: HWINEVENTHOOK, _e: u32, hwnd: HWND, id_object: i32, id_child: i32, _t: u32, _ms: u32) {
-        if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.0 as isize != TRAY.load(Ordering::SeqCst) {
+        // Cheap filters first: this hook sees every window explorer shows.
+        if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || RESTORING.load(Ordering::SeqCst) {
             return;
         }
-        if RESTORING.load(Ordering::SeqCst) || original_guard().is_none() {
-            return;
+        let Some(kind) = tray_kind_of(hwnd) else { return };
+        with_shell_write(|| {
+            if !may_write() {
+                return; // not taken over, or a restore started
+            }
+            let d = BUDGET.lock().unwrap_or_else(|e| e.into_inner()).on_show(kind, now_second());
+            if let Some(s) = d.summary {
+                log(&s.line()); // the previous second's, if its timer hadn't fired yet
+            }
+            if d.arm_timer {
+                let watcher = WATCHER.load(Ordering::SeqCst);
+                if watcher != 0 {
+                    // Same id re-arms: one pending summary timer at a time.
+                    unsafe { SetTimer(Some(HWND(watcher as _)), SUMMARY_TIMER, REHIDE_SUMMARY_DELAY_MS, None) };
+                }
+            }
+            if d.rehide {
+                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            }
+            // Past the budget: skipped (don't ping-pong); the summary timer sweeps every tray once this second is over.
+        });
+    }
+
+    /// The end of a second of re-hides: one summary line, and a sweep if any show was skipped.
+    fn on_summary_timer(hwnd: HWND) {
+        let _ = unsafe { KillTimer(Some(hwnd), SUMMARY_TIMER) };
+        let t = BUDGET.lock().unwrap_or_else(|e| e.into_inner()).on_timer();
+        if let Some(s) = t.summary {
+            log(&s.line());
         }
-        let sec = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        if REHIDE_SECOND.swap(sec, Ordering::SeqCst) != sec {
-            REHIDE_COUNT.store(0, Ordering::SeqCst);
+        if t.sweep {
+            rehide_tick();
         }
-        if REHIDE_COUNT.fetch_add(1, Ordering::SeqCst) >= MAX_REHIDES_PER_SEC {
-            return; // explorer is fighting us; don't ping-pong
-        }
-        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-        log("explorer showed the tray; re-hid it");
     }
 
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let created = TASKBAR_CREATED.load(Ordering::SeqCst);
         if created != 0 && msg == created {
             log(&format!("TaskbarCreated received (explorer restarted); tray found={}", !primary_tray().0.is_null()));
-            if original_guard().is_some() {
-                TICKS_LEFT.store(REHIDE_TICKS, Ordering::SeqCst);
-                unsafe { SetTimer(Some(hwnd), REHIDE_TIMER, 500, None) };
-                rehide_tick();
-            }
+            start_rehide_burst(hwnd);
             return LRESULT(0);
         }
         match msg {
+            // A monitor plugged in or out (or a resolution change): explorer may create a secondary taskbar a moment
+            // later. The show hook usually catches it; the burst covers one it missed.
+            WM_DISPLAYCHANGE => {
+                if original_guard().is_some() {
+                    log("display change: re-hiding every taskbar for the next few seconds");
+                }
+                start_rehide_burst(hwnd);
+                unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+            }
+            WM_TIMER if wp.0 == SUMMARY_TIMER => {
+                on_summary_timer(hwnd);
+                LRESULT(0)
+            }
             WM_TIMER if wp.0 == REHIDE_TIMER => {
                 rehide_tick();
                 if TICKS_LEFT.fetch_sub(1, Ordering::SeqCst) <= 1 {
                     let _ = unsafe { KillTimer(Some(hwnd), REHIDE_TIMER) };
-                    log(&format!("after TaskbarCreated: auto-hide={}, tray visible={}", get_auto_hide(), unsafe { IsWindowVisible(primary_tray()) }.as_bool()));
+                    let c = check_trays(&Win32Shell);
+                    log(&format!(
+                        "after the re-hide burst: auto-hide={}, tray visible={}, secondary taskbars={} ({} visible)",
+                        get_auto_hide(),
+                        c.primary_visible,
+                        c.secondaries,
+                        c.secondaries - c.secondaries_hidden
+                    ));
                 }
                 LRESULT(0)
             }
@@ -512,17 +877,30 @@ mod win {
         }
     }
 
-    /// The new explorer's tray may not exist (or may re-show itself) for a moment after TaskbarCreated.
+    /// Re-hide every tray now and every 500 ms for a few seconds (TaskbarCreated, display change). Only while taken over.
+    fn start_rehide_burst(hwnd: HWND) {
+        if original_guard().is_some() {
+            TICKS_LEFT.store(REHIDE_TICKS, Ordering::SeqCst);
+            unsafe { SetTimer(Some(hwnd), REHIDE_TIMER, 500, None) };
+            rehide_tick();
+        }
+    }
+
+    /// The new explorer's trays may not exist (or may re-show themselves) for a moment after TaskbarCreated.
+    /// Also the sweep after a spent re-hide budget. The check and every write happen under the takeover-write lock, so
+    /// a restore that starts mid-tick waits for it and is never overwritten.
     fn rehide_tick() {
-        if RESTORING.load(Ordering::SeqCst) || original_guard().is_none() {
-            return;
-        }
-        set_auto_hide(true);
-        let tray = primary_tray();
-        if !tray.0.is_null() && tray.0 as isize != TRAY.load(Ordering::SeqCst) {
-            arm_show_hook(); // new explorer process
-        }
-        hide_primary_tray();
+        with_shell_write(|| {
+            if !may_write() {
+                return;
+            }
+            set_auto_hide(true);
+            let tray = primary_tray();
+            if !tray.0.is_null() && tray.0 as isize != TRAY.load(Ordering::SeqCst) {
+                arm_show_hook(); // new explorer process
+            }
+            hide_all_trays();
+        });
     }
 
     /// A hidden top-level window (message-only windows don't get the TaskbarCreated broadcast or
@@ -539,8 +917,9 @@ mod win {
                 let class = w!("DriftbarTaskbarWatcher");
                 let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
                 RegisterClassW(&wc);
-                if let Err(e) = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Driftbar taskbar watcher"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), None) {
-                    log(&format!("ERROR creating watcher window: {e}"));
+                match CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Driftbar taskbar watcher"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), None) {
+                    Ok(h) => WATCHER.store(h.0 as isize, Ordering::SeqCst),
+                    Err(e) => log(&format!("ERROR creating watcher window: {e}")),
                 }
                 arm_show_hook();
                 let mut msg = MSG::default();
@@ -613,13 +992,241 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn check(primary_found: bool, primary_visible: bool, secondaries: usize, secondaries_hidden: usize) -> TrayCheck {
+        TrayCheck { primary_found, primary_visible, secondaries, secondaries_hidden }
+    }
+
     #[test]
     fn restore_is_only_marked_done_when_the_shell_reads_back() {
-        assert!(restore_verified(true, true, true, true));
-        assert!(restore_verified(true, true, false, false));
-        assert!(!restore_verified(false, false, true, true), "no Shell_TrayWnd (explorer down / sign-out)");
-        assert!(!restore_verified(true, false, true, true), "tray still hidden");
-        assert!(!restore_verified(true, true, true, false), "auto-hide didn't go back");
+        assert!(restore_verified(check(true, true, 0, 0), true, true));
+        assert!(restore_verified(check(true, true, 0, 0), false, false));
+        assert!(!restore_verified(check(false, false, 0, 0), true, true), "no Shell_TrayWnd (explorer down / sign-out)");
+        assert!(!restore_verified(check(true, false, 0, 0), true, true), "tray still hidden");
+        assert!(!restore_verified(check(true, true, 0, 0), true, false), "auto-hide didn't go back");
+    }
+
+    // --- T08: secondary taskbars (DECISIONS #28), against a fake shell ---
+
+    use std::cell::RefCell;
+
+    /// A fake explorer: a list of (kind, visible) trays, indexed by handle.
+    struct FakeShell {
+        trays: RefCell<Vec<(TrayKind, bool)>>,
+        /// Trays that refuse to show for this many more `show` calls (explorer re-hiding one for a moment).
+        stubborn: RefCell<Vec<u32>>,
+    }
+
+    impl FakeShell {
+        fn new(trays: &[(TrayKind, bool)]) -> Self {
+            FakeShell { trays: RefCell::new(trays.to_vec()), stubborn: RefCell::new(vec![0; trays.len()]) }
+        }
+        fn visible(&self) -> Vec<bool> {
+            self.trays.borrow().iter().map(|t| t.1).collect()
+        }
+    }
+
+    impl TrayShell for FakeShell {
+        type Handle = usize;
+        fn trays(&self) -> Vec<(TrayKind, usize)> {
+            self.trays.borrow().iter().enumerate().map(|(i, t)| (t.0, i)).collect()
+        }
+        fn is_visible(&self, h: usize) -> bool {
+            self.trays.borrow()[h].1
+        }
+        fn show(&self, h: usize) {
+            let mut s = self.stubborn.borrow_mut();
+            if s[h] > 0 {
+                s[h] -= 1;
+            } else {
+                self.trays.borrow_mut()[h].1 = true;
+            }
+        }
+        fn hide(&self, h: usize) {
+            self.trays.borrow_mut()[h].1 = false;
+        }
+    }
+
+    use TrayKind::{Primary, Secondary};
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn tray_classes_are_recognized_exactly() {
+        assert_eq!(tray_kind_wide(&wide("Shell_TrayWnd")), Some(Primary));
+        assert_eq!(tray_kind_wide(&wide("Shell_SecondaryTrayWnd")), Some(Secondary));
+        for other in ["", "shell_traywnd", "Shell_TrayWnd2", "Shell_Tray", "TrayNotifyWnd", "Progman", "Chrome_WidgetWin_1"] {
+            assert_eq!(tray_kind_wide(&wide(other)), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn takeover_hides_the_primary_and_every_secondary() {
+        let shell = FakeShell::new(&[(Primary, true), (Secondary, true), (Secondary, true)]);
+        assert_eq!(hide_trays(&shell), HideReport { primary: true, secondaries: 2, newly_hidden: 3 });
+        assert_eq!(shell.visible(), vec![false, false, false]);
+        // Hiding again is a no-op (already hidden), still reports what exists.
+        assert_eq!(hide_trays(&shell), HideReport { primary: true, secondaries: 2, newly_hidden: 0 });
+    }
+
+    #[test]
+    fn no_secondary_taskbars_is_not_an_error() {
+        // "Show my taskbar on all displays" off, or one monitor.
+        let shell = FakeShell::new(&[(Primary, true)]);
+        assert_eq!(hide_trays(&shell), HideReport { primary: true, secondaries: 0, newly_hidden: 1 });
+        assert_eq!(show_trays(&shell), 1);
+        let c = check_trays(&shell);
+        assert_eq!(c, check(true, true, 0, 0));
+        assert!(restore_verified(c, false, false));
+        // Explorer down: nothing at all, still no panic, and the restore is (correctly) not verified.
+        let none = FakeShell::new(&[]);
+        assert_eq!(hide_trays(&none), HideReport::default());
+        assert!(!restore_verified(check_trays(&none), false, false));
+    }
+
+    #[test]
+    fn rehide_budget_covers_both_kinds_within_a_second() {
+        let mut b = RehideBudget::new();
+        let first = b.on_show(Primary, 100);
+        assert_eq!(first, ShowDecision { rehide: true, arm_timer: true, summary: None }, "first show of a second arms the summary timer");
+        let d = b.on_show(Secondary, 100);
+        assert!(d.rehide && !d.arm_timer && d.summary.is_none());
+    }
+
+    #[test]
+    fn a_secondary_spending_its_budget_never_starves_the_primary() {
+        // Explorer keeps re-showing the secondary (auto-hide, pointer on its bottom edge).
+        let mut b = RehideBudget::new();
+        for i in 0..MAX_REHIDES_PER_SEC {
+            assert!(b.on_show(Secondary, 7).rehide, "secondary re-hide {i} within budget");
+        }
+        assert!(!b.on_show(Secondary, 7).rehide, "the secondary's 21st show this second is skipped");
+        assert!(b.on_show(Primary, 7).rehide, "the primary has its own budget");
+    }
+
+    #[test]
+    fn a_skipped_show_is_swept_when_the_second_is_over_and_logged_once() {
+        let mut b = RehideBudget::new();
+        for _ in 0..MAX_REHIDES_PER_SEC + 3 {
+            b.on_show(Secondary, 7);
+        }
+        b.on_show(Primary, 7);
+        let t = b.on_timer();
+        assert!(t.sweep, "something was skipped: hide every tray once the second is over");
+        let s = t.summary.expect("one summary line for the second");
+        assert_eq!((s.second, s.rehid, s.skipped), (7, [1, MAX_REHIDES_PER_SEC], [0, 3]));
+        assert!(s.line().contains("skipped primary 0, secondary 3"), "{}", s.line());
+        // Nothing new: the next timer logs nothing and doesn't sweep again.
+        assert_eq!(b.on_timer(), TimerDecision { summary: None, sweep: false });
+    }
+
+    #[test]
+    fn a_quiet_second_logs_a_summary_but_does_not_sweep() {
+        let mut b = RehideBudget::new();
+        b.on_show(Primary, 9);
+        let t = b.on_timer();
+        assert!(!t.sweep);
+        assert_eq!(t.summary.map(|s| s.rehid), Some([1, 0]));
+    }
+
+    #[test]
+    fn a_new_second_before_the_timer_flushes_the_old_summary_and_keeps_the_sweep() {
+        let mut b = RehideBudget::new();
+        for _ in 0..MAX_REHIDES_PER_SEC + 1 {
+            b.on_show(Primary, 1);
+        }
+        let d = b.on_show(Primary, 2);
+        assert!(d.rehide && d.arm_timer, "a fresh budget, and the timer is re-armed");
+        assert_eq!(d.summary.map(|s| (s.second, s.skipped)), Some((1, [1, 0])), "second 1 logged once, now");
+        let t = b.on_timer();
+        assert!(t.sweep, "the skip in second 1 still gets its sweep");
+        assert_eq!(t.summary.map(|s| (s.second, s.rehid)), Some((2, [1, 0])));
+    }
+
+    #[test]
+    fn a_secondary_still_hidden_after_restore_is_a_failed_restore() {
+        let shell = FakeShell::new(&[(Primary, true), (Secondary, false)]);
+        let c = check_trays(&shell);
+        assert_eq!(c, check(true, true, 1, 1));
+        assert!(!restore_verified(c, true, true), "primary fine, auto-hide fine, but the other monitor's taskbar is still hidden");
+        show_trays(&shell);
+        assert!(restore_verified(check_trays(&shell), true, true));
+    }
+
+    #[test]
+    fn restore_retries_then_gives_up() {
+        let ok = check(true, true, 1, 0);
+        let hidden = check(true, true, 1, 1);
+        assert_eq!(restore_step(ok, false, false, 0), RestoreStep::Done);
+        assert_eq!(restore_step(hidden, false, false, 0), RestoreStep::Retry { reapply_auto_hide: false });
+        assert_eq!(restore_step(hidden, false, false, RESTORE_RETRIES - 1), RestoreStep::Retry { reapply_auto_hide: false });
+        assert_eq!(restore_step(hidden, false, false, RESTORE_RETRIES), RestoreStep::GiveUp, "bounded: takeoverActive stays true for the next launch");
+        assert_eq!(restore_step(ok, false, false, RESTORE_RETRIES), RestoreStep::Done);
+        // The retries fit inside the wait a second restore gives the one in flight (600 ms settle + retries + 2 s save).
+        let worst = std::time::Duration::from_millis(600) + RESTORE_RETRY_PAUSE * RESTORE_RETRIES + std::time::Duration::from_secs(2);
+        assert!(worst < RESTORE_WAIT, "{worst:?} >= {RESTORE_WAIT:?}");
+    }
+
+    #[test]
+    fn auto_hide_wrong_after_show_is_reapplied_on_retry() {
+        // A burst tick landed mid-restore and set auto-hide back on; every tray is visible.
+        let all_visible = check(true, true, 1, 0);
+        assert_eq!(restore_step(all_visible, true, false, 0), RestoreStep::Retry { reapply_auto_hide: true });
+        assert_eq!(restore_step(all_visible, false, true, 1), RestoreStep::Retry { reapply_auto_hide: true });
+        // Auto-hide right but a tray hidden: only the trays are shown again.
+        assert_eq!(restore_step(check(true, true, 1, 1), false, false, 0), RestoreStep::Retry { reapply_auto_hide: false });
+        // Still wrong after every retry: give up (next launch restores).
+        assert_eq!(restore_step(all_visible, true, false, RESTORE_RETRIES), RestoreStep::GiveUp);
+    }
+
+    /// The restore loop as `restore_original` runs it, against the fake: show → check → step; a Retry re-applies the
+    /// original auto-hide when asked. `auto_hide` starts as whatever the shell reads back after the first write.
+    fn run_restore<S: TrayShell>(shell: &S, auto_hide: &std::cell::Cell<bool>, orig: bool) -> (RestoreStep, u32) {
+        let mut attempt = 0;
+        loop {
+            show_trays(shell);
+            match restore_step(check_trays(shell), auto_hide.get(), orig, attempt) {
+                RestoreStep::Retry { reapply_auto_hide } => {
+                    if reapply_auto_hide {
+                        auto_hide.set(orig);
+                    }
+                    attempt += 1;
+                }
+                done => return (done, attempt),
+            }
+        }
+    }
+
+    #[test]
+    fn a_tick_that_overwrote_auto_hide_is_undone_by_the_retry() {
+        let shell = FakeShell::new(&[(Primary, false), (Secondary, false)]);
+        let auto_hide = std::cell::Cell::new(true); // the user's original is off; a tick set it on
+        assert_eq!(run_restore(&shell, &auto_hide, false), (RestoreStep::Done, 1));
+        assert!(!auto_hide.get());
+    }
+
+    #[test]
+    fn a_secondary_that_explorer_rehides_for_a_moment_is_shown_on_retry() {
+        let shell = FakeShell::new(&[(Primary, false), (Secondary, false), (Secondary, false)]);
+        shell.stubborn.borrow_mut()[2] = 1; // refuses the first show
+        assert_eq!(run_restore(&shell, &std::cell::Cell::new(false), false), (RestoreStep::Done, 1));
+        assert_eq!(shell.visible(), vec![true, true, true]);
+    }
+
+    #[test]
+    fn a_secondary_that_never_shows_leaves_the_takeover_active() {
+        let shell = FakeShell::new(&[(Primary, false), (Secondary, false)]);
+        shell.stubborn.borrow_mut()[1] = 99;
+        assert_eq!(run_restore(&shell, &std::cell::Cell::new(false), false), (RestoreStep::GiveUp, RESTORE_RETRIES));
+    }
+
+    #[test]
+    fn crash_recovery_shows_every_tray() {
+        // A crashed run left all of them hidden; the next launch's show_all_trays brings every one back.
+        let shell = FakeShell::new(&[(Primary, false), (Secondary, false), (Secondary, false)]);
+        assert_eq!(show_trays(&shell), 3);
+        assert_eq!(shell.visible(), vec![true, true, true]);
     }
 
     #[test]

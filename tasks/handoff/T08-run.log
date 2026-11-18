@@ -1,0 +1,32 @@
+﻿taskbar before: Shell_TrayWnd: 1 found, 1 visible; Shell_SecondaryTrayWnd: 1 found, 1 visible; auto-hide=True
+started pid 30848 (DRIFTBAR_NO_TAKEOVER=1, this process only)
+taskbar after launch: Shell_TrayWnd: 1 found, 1 visible; Shell_SecondaryTrayWnd: 1 found, 1 visible; auto-hide=True
+after 180 s idle: 8 processes, private working set 111.8 MB, CPU 0.01% over the last 60 s
+taskbar while running: Shell_TrayWnd: 1 found, 1 visible; Shell_SecondaryTrayWnd: 1 found, 1 visible; auto-hide=True
+stopped pid 30848; driftbar still running: False
+taskbar after quit: Shell_TrayWnd: 1 found, 1 visible; Shell_SecondaryTrayWnd: 1 found, 1 visible; auto-hide=True
+--- new debug.log lines ---
+2026-11-17 16:04:19.527 launch v0.1.0
+2026-11-17 16:04:19.528 DRIFTBAR_NO_TAKEOVER=1: taskbar takeover skipped (no crash-recovery restore either; the taskbar is untouched)
+2026-11-17 16:04:19.529 glass: Backdrop (EnableTransparency on=true, ColorPrevalence on=false, DRIFTBAR_GLASS=None)
+2026-11-17 16:04:19.536 backdrop attached
+2026-11-17 16:04:19.538 autostart: registered=Ok(false) config autostart=None (read only)
+2026-11-17 16:04:19.545 hotkey: registered Alt+Space (is_registered=true)
+2026-11-17 16:04:19.589 search: Windows Search index ready in 44 ms (warm-up ok=true)
+2026-11-17 16:04:19.604 status: Wi-Fi signal source: current_connection=Ok("ok") rssi=Err(0)
+2026-11-17 16:04:19.604 status: first read Status { wifi: Some(Wifi { connected: true, signal: 82 }), volume: Some(Volume { level: 0.37564975, muted: false }), battery: Some(Battery { percent: 100, charging: true }) }
+2026-11-17 16:04:19.656 window ready: dock (data-glass=native, collapse-delay=300ms)
+2026-11-17 16:04:19.662 window ready: search
+2026-11-17 16:04:19.678 startup: dock ready 148 ms after launch (deadline 5 s); takeover kept
+2026-11-17 16:04:19.678 dock shown
+2026-11-17 16:04:19.697 media: first read: a session
+2026-11-17 16:04:19.781 window_list: emit 5 apps [Chrome x2, Codex x1, Claude x1, Spotify x1, Discord x1] front=Chrome
+2026-11-17 16:04:20.287 apps: index built: 223 apps in 748 ms
+2026-11-17 16:04:29.374 dock mode: Pill (seq 1)
+2026-11-17 16:04:29.469 window_list: emit 5 apps [Chrome x2, Codex x1, Claude x1, Spotify x1, Discord x1] front=Codex
+2026-11-17 16:05:49.700 status: open Keys([91, 17, 86]): Ok(())
+2026-11-17 16:05:49.758 dock mode: Full (seq 2)
+2026-11-17 16:05:51.109 status: open Keys([91, 17, 86]): Ok(())
+2026-11-17 16:05:52.090 status: open Uri("ms-availablenetworks:"): Ok(())
+2026-11-17 16:05:54.245 status: open Keys([91, 17, 86]): Ok(())
+2026-11-17 16:05:56.996 dock mode: Pill (seq 3)
