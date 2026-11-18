@@ -21,7 +21,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | S Spec | Yes, approved by Jason | 2026-11-17 |
 | K Style board (vertical dock) | Yes: Jason picked B Split (DECISIONS #34) | 2026-11-17 |
 | V Slice (borderless capture, glide, vertical capsule) | Yes: capture (T10), glide incl. monitor crossing (T12) and B's two-capsule split (T13) passed; glide and split approved by Jason by eye | 2026-11-17 |
-| W Waves (T14 → T15/T16 → T17) | Plan approved by Jason; wave 1 (T14) running | |
+| W Waves (T14 → T15/T16 → T17) | Wave 1 merged; wave 2 (T15, T16) running | |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
@@ -39,7 +39,9 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T11 Vertical style board (M2 K) | `t11-board` (done) | branch claude/feat-t11-8b3888 (bedfc9d), not merged | tasks/T11-vertical-board.md | **done** | Jason picked B; written into STYLE.md |
 | T12 Glide spike (M2 slice steps 2–3) | `t12-glide` (done) | branch claude/feat-t12-0986d8 (9b891d3), not merged | tasks/T12-glide-spike.md | **done** | (a) SetWindowPos: 120 Hz, 0 frames > 25 ms, 105–117 MB. **Jason watched: smooth, including the monitor crossing** (plain move, no fade needed). Open: B's two-part clip |
 | T13 Split clip (M2 slice step 3) | `t12-glide` (done) | claude/feat-t12-0986d8 (e1d5b9e), not merged | tasks/T13-split-clip.md | **done** | Two backdrop sprites + union region: 0 mismatches, ≤ 14.5 ms frames, 104–120 MB. **Jason: looks right** (gap sharp, ends round, split clean) |
-| T14 Foundation (M2 wave 1) | starting | own worktree | tasks/T14-foundation.md | **in progress** | Placement state, monitor model, glide, two-capsule shape, seams for T15/T16 |
+| T14 Foundation (M2 wave 1) | `t14-foundation` (done) | squash of claude/feat-t14-2535bf (8dc349f) | tasks/T14-foundation.md | **merged** 2026-11-17 | 89 + 225 tests; place test 0 mismatches; resting RAM 107–119 MB (per-orientation box). Lead fix: search opens beside the capsule. Not verified by eye: the orientation-change resize |
+| T15 Placement (M2 wave 2) | starting | own worktree | tasks/T15-placement.md | **in progress** | Follow the mouse, capture busy score, cooldown |
+| T16 Vertical layout (M2 wave 2) | starting | own worktree | tasks/T16-vertical-layout.md | **in progress** | Option B on screen, split and merge |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
