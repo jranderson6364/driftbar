@@ -16,6 +16,7 @@
 mod apps;
 mod autostart;
 mod backdrop;
+mod capture;
 mod config;
 mod dock_state;
 mod hotkey;
