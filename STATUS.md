@@ -20,7 +20,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 |---|---|---|
 | S Spec | Yes, approved by Jason | 2026-11-17 |
 | K Style board (vertical dock) | Yes: Jason picked B Split (DECISIONS #34) | 2026-11-17 |
-| V Slice (borderless capture, glide, vertical capsule) | Steps 1 (capture, T10) and 2 (glide incl. monitor crossing, T12, by eye) passed; step 3 open: B's two-part clip | |
+| V Slice (borderless capture, glide, vertical capsule) | Yes: capture (T10), glide incl. monitor crossing (T12) and B's two-capsule split (T13) passed; glide and split approved by Jason by eye | 2026-11-17 |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
@@ -37,7 +37,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T10 Capture spike (M2 slice step 1) | `t10-capture` (done) | squash of claude/feat-t10-ed8d26 (a901ab1) | tasks/T10-capture-spike.md | **merged** 2026-11-17 | Passed: GDI half-size, 7.8/16.4 ms, +0 MB, no border possible (DECISIONS #33) |
 | T11 Vertical style board (M2 K) | `t11-board` (done) | branch claude/feat-t11-8b3888 (bedfc9d), not merged | tasks/T11-vertical-board.md | **done** | Jason picked B; written into STYLE.md |
 | T12 Glide spike (M2 slice steps 2–3) | `t12-glide` (done) | branch claude/feat-t12-0986d8 (9b891d3), not merged | tasks/T12-glide-spike.md | **done** | (a) SetWindowPos: 120 Hz, 0 frames > 25 ms, 105–117 MB. **Jason watched: smooth, including the monitor crossing** (plain move, no fade needed). Open: B's two-part clip |
-| T13 Split clip (M2 slice step 3) | `t12-glide` (continues) | claude/feat-t12-0986d8 | tasks/T13-split-clip.md | **in progress** | B's two-piece region and blur clip, split morph |
+| T13 Split clip (M2 slice step 3) | `t12-glide` (done) | claude/feat-t12-0986d8 (e1d5b9e), not merged | tasks/T13-split-clip.md | **done** | Two backdrop sprites + union region: 0 mismatches, ≤ 14.5 ms frames, 104–120 MB. **Jason: looks right** (gap sharp, ends round, split clean) |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
