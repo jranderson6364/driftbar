@@ -1,0 +1,42 @@
+﻿launched pid 28088 at 22:02:47
+--- 22:02:50.979 cursor parked on m0 (960,300) so the dock starts there
+--- 22:03:11.012 idle (no input from this script)
+idle: 60 s, driftbar tree 8 processes, private working set 99.4 MB, CPU 0.027% of all 20 CPUs (0.54% of one core; driftbar.exe alone 0.05% of one core)
+placement evaluations during idle: 0 (Jason's own window activity would count here)
+--- 22:04:25.572 pointer circling on m0 for 20 s
+pointer moving on m0 (1243 cursor moves): 20 s, driftbar tree 8 processes, private working set 99.4 MB, CPU 0.065% of all 20 CPUs (1.30% of one core; driftbar.exe alone 0.99% of one core)
+placement evaluations while the pointer moved on m0: 0
+--- 22:04:56.893 test window shown on the right half of m0 (940,20 970x1010)
+--- 22:05:01.462 test window moved to the left half of m0 (10,20)
+--- 22:05:05.990 test window moved to the bottom of m0 (200,560 1500x500)
+--- 22:05:10.508 test window maximized
+--- 22:05:15.034 test window closed
+--- 22:05:19.562 cursor parked on m1 (-1440,465) for 4 s
+--- 22:05:23.568 resting on m1: 25 s settle, then 30 s sample
+at rest on m1: 30 s, driftbar tree 8 processes, private working set 106.8 MB, CPU 0.003% of all 20 CPUs (0.05% of one core; driftbar.exe alone 0.00% of one core)
+--- 22:06:26.943 cursor short crossing to m0 for 0.8 s, then back to m1 (no follow expected)
+--- 22:06:30.777 cursor back on m0 (960,300) for 4 s
+cursor restored to (581,746); driftbar still running: False
+--- debug.log (this run) ---
+2026-11-17 22:02:48.480 launch v0.1.0
+2026-11-17 22:02:48.488 DRIFTBAR_NO_TAKEOVER=1: taskbar takeover skipped (no crash-recovery restore either; the taskbar is untouched)
+2026-11-17 22:02:48.504 placement: dock excluded from capture: set ok / readback 0x11 (EXCLUDED)
+2026-11-17 22:02:48.507 placement: search excluded from capture: set ok / readback 0x11 (EXCLUDED)
+2026-11-17 22:02:48.509 placement: watching window events (debounce 300 ms, cooldown 3000 ms, follow dwell 1500 ms; constants, not tokens)
+2026-11-17 22:02:48.670 placement: m0 \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } work Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } scale 1 primary true
+2026-11-17 22:02:48.670 placement: m1 \\?\DISPLAY#SDC416D#4&17094a72&1&UID8388688#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } work Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } scale 1.75 primary false
+2026-11-17 22:02:48.675 placement: union box 1621x778 logical, horizontal box (1621.0, 72.0), vertical box (72.0, 778.0) (max horizontal capsule 1605); window Rect { x: 150.0, y: 1004.0, w: 1621.0, h: 72.0 } at \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bottom-middle
+2026-11-17 22:02:48.690 placement: first page shape 1140x56 logical; window Rect { x: 150.0, y: 1004.0, w: 1621.0, h: 72.0 }; capsule on screen Rect { x: 390.0, y: 1012.0, w: 1140.0, h: 56.0 }
+2026-11-17 22:02:48.705 startup: dock ready 215 ms after launch (deadline 5 s); takeover kept
+2026-11-17 22:04:57.267 placement: eval (window shown) m0 bottom-middle | score BL 0.59 BM 0.51 BR 0.64 TL 0.67 TM 0.88 TR 0.74 LM 0.38 RM 0.72 | capture BL 0.57 BM 0.34 BR 0.55 TL 0.73 TM 0.92 TR 0.49 LM 0.16 RM 0.43 | overlap BL 0.60 BM 0.68 BR 0.73 TL 0.60 TM 0.83 TR 1.00 LM 0.60 RM 1.00 | 4 windows, capture+score 32.4 ms wall / 0.0 ms CPU | stay: best left-middle 0.38 beats bottom-middle 0.51 by only 0.13 <= 0.15
+2026-11-17 22:05:01.808 placement: eval (window moved) m0 bottom-middle | score BL 0.71 BM 0.50 BR 0.61 TL 0.98 TM 0.67 TR 0.47 LM 0.90 RM 0.32 | capture BL 0.68 BM 0.32 BR 0.62 TL 0.95 TM 0.50 TR 0.35 LM 0.80 RM 0.04 | overlap BL 0.73 BM 0.68 BR 0.60 TL 1.00 TM 0.83 TR 0.60 LM 1.00 RM 0.60 | 4 windows, capture+score 35.3 ms wall / 0.0 ms CPU | MOVE to right-middle: best right-middle 0.32 beats bottom-middle 0.50 by 0.18 > 0.15
+2026-11-17 22:05:02.176 glide: m0 bottom-middle -> m0 right-middle | 32 frames, intervals p50 9.3 p95 17.0 max 18.0 ms, 0 over 25 ms | apply p50 5.48 max 13.56 ms | region+clip updates 32 | readback mismatching frames not checked | box change
+2026-11-17 22:05:06.351 placement: eval (window moved) m0 right-middle | score BL 0.65 BM 0.63 BR 0.61 TL 0.67 TM 0.44 TR 0.47 LM 0.38 RM 0.32 | capture BL 0.65 BM 0.39 BR 0.63 TL 0.73 TM 0.27 TR 0.35 LM 0.16 RM 0.04 | overlap BL 0.64 BM 0.87 BR 0.60 TL 0.60 TM 0.60 TR 0.60 LM 0.60 RM 0.60 | 4 windows, capture+score 32.8 ms wall / 0.0 ms CPU | stay: already there (best right-middle 0.32)
+2026-11-17 22:05:10.866 placement: eval (window moved) m0 right-middle | score BL 0.54 BM 0.44 BR 0.61 TL 0.77 TM 0.35 TR 0.36 LM 0.72 RM 0.30 | capture BL 0.47 BM 0.28 BR 0.61 TL 0.94 TM 0.10 TR 0.12 LM 0.84 RM 0.00 | overlap BL 0.60 BM 0.60 BR 0.60 TL 0.60 TM 0.60 TR 0.60 LM 0.60 RM 0.60 | 4 windows, capture+score 33.2 ms wall / 0.0 ms CPU | stay: already there (best right-middle 0.30)
+2026-11-17 22:05:15.376 placement: eval (window hidden) m0 right-middle | score BL 0.57 BM 0.51 BR 0.52 TL 0.67 TM 0.44 TR 0.47 LM 0.38 RM 0.32 | capture BL 0.55 BM 0.42 BR 0.45 TL 0.73 TM 0.27 TR 0.35 LM 0.16 RM 0.04 | overlap BL 0.60 BM 0.60 BR 0.60 TL 0.60 TM 0.60 TR 0.60 LM 0.60 RM 0.60 | 3 windows, capture+score 26.4 ms wall / 0.0 ms CPU | stay: already there (best right-middle 0.32)
+2026-11-17 22:05:21.110 placement: eval (follow: pointer 1500 ms on m1) m0 right-middle -> m1 | score BL 0.57 BM 0.35 BR 0.31 TL 0.43 TM 0.38 TR 0.38 LM 0.60 RM 0.30 | capture BL 0.54 BM 0.09 BR 0.02 TL 0.25 TM 0.17 TR 0.16 LM 0.60 RM 0.00 | overlap BL 0.60 BM 0.60 BR 0.60 TL 0.60 TM 0.60 TR 0.60 LM 0.60 RM 0.60 | 3 windows, capture+score 32.6 ms wall / 15.6 ms CPU | MOVE to bottom-right: arriving: best bottom-right 0.31
+2026-11-17 22:05:21.478 dock mode: Pill (seq 1)
+2026-11-17 22:05:21.481 glide: m0 right-middle -> m1 bottom-right | 23 frames, intervals p50 15.3 p95 25.9 max 42.5 ms, 2 over 25 ms | apply p50 6.66 max 33.01 ms | region+clip updates 24 | readback mismatching frames not checked | DPI change: p=0.39 scale 1->1.75 | crossing, box change
+2026-11-17 22:06:32.333 placement: eval (follow: pointer 1500 ms on m0) m1 bottom-right -> m0 | score BL 0.54 BM 0.47 BR 0.52 TL 0.58 TM 0.50 TR 0.45 LM 0.38 RM 0.32 | capture BL 0.48 BM 0.34 BR 0.44 TL 0.55 TM 0.40 TR 0.30 LM 0.16 RM 0.04 | overlap BL 0.60 BM 0.60 BR 0.60 TL 0.60 TM 0.60 TR 0.60 LM 0.60 RM 0.60 | 3 windows, capture+score 32.6 ms wall / 0.0 ms CPU | MOVE to right-middle: arriving: best right-middle 0.32
+2026-11-17 22:06:32.697 dock mode: Full (seq 2)
+2026-11-17 22:06:32.698 glide: m1 bottom-right -> m0 right-middle | 38 frames, intervals p50 8.3 p95 16.4 max 31.1 ms, 1 over 25 ms | apply p50 3.25 max 25.94 ms | region+clip updates 39 | readback mismatching frames not checked | DPI change: p=0.19 scale 1.75->1 | crossing, box change

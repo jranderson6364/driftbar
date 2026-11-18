@@ -1,19 +1,22 @@
-//! Busy score for M2 placement (SPEC-M2 #2, #3). Owned by T10 (spike).
+//! Busy score for M2 placement (SPEC-M2 #2, #3). Pure scoring from T10's spike; the gdi2 grab added by T15.
 //!
-//! Pure functions only: a captured BGRA frame goes in, eight spot scores come out. No Win32 here, so
-//! it is tested on synthetic frames. The capture APIs themselves are measured by
-//! `examples/capture_spike.rs`, which includes this file by path. Nothing in the app calls it yet.
+//! - [`thumbnail`] / [`region_score`] / [`score_rects`]: pure, tested on synthetic frames. A captured BGRA frame goes
+//!   in, eight spot scores come out (`dock_state::SPOTS` order; the spot areas come from `placement.rs`, which lays
+//!   out the real dock with `glide::layout`).
+//! - [`capture_rect`] (Windows): GDI `StretchBlt` of a screen rectangle to half size (`gdi2`, DECISIONS #33), then the
+//!   thumbnail. Call it from a worker thread only (24–48 ms wall, 8–16 ms CPU on Jason's monitors, T10). Driftbar's
+//!   own windows carry `WDA_EXCLUDEFROMCAPTURE` (`placement::init`), so the dock never scores itself.
 //!
 //! # Why edges are measured before shrinking
 //! A box-averaged 64×36 thumbnail turns a paragraph of text into flat gray (each cell averages many
 //! text lines), so a plain luma thumbnail would call text "free". [`thumbnail`] instead walks the
-//! full-resolution frame (every `step`-th pixel) once and keeps two numbers per cell:
+//! frame (every `step`-th pixel) once and keeps two numbers per cell:
 //! - `luma`: the mean brightness (variance across cells catches big blocks: images, panels);
 //! - `edge`: the mean adjacent-pixel difference (catches text, icons and fine detail inside a cell).
 //!
 //! # Privacy
-//! The frame is borrowed, never copied or stored. The thumbnail keeps only 2×64×36 averages.
-#![allow(dead_code)]
+//! The frame lives in a DIB section that is freed before [`capture_rect`] returns; it is never copied, stored,
+//! logged or sent. The thumbnail keeps only 2×64×36 averages, and only the eight scores are ever logged.
 
 /// Thumbnail width in cells. The height follows the monitor's aspect (36 on 16:9, 40 on 16:10).
 pub const THUMB_W: usize = 64;
@@ -80,101 +83,9 @@ pub fn thumbnail(frame: &FrameRef, out_w: usize, step: usize) -> Thumb {
     Thumb { w: out_w, h: out_h, luma: mean(&sum_l), edge: mean(&sum_e) }
 }
 
-/// The eight dock spots (SPEC-M2 #2), in a fixed order used by score arrays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Spot {
-    BottomLeft,
-    BottomMiddle,
-    BottomRight,
-    TopLeft,
-    TopMiddle,
-    TopRight,
-    LeftMiddle,
-    RightMiddle,
-}
-
-pub const SPOTS: [Spot; 8] = [
-    Spot::BottomLeft,
-    Spot::BottomMiddle,
-    Spot::BottomRight,
-    Spot::TopLeft,
-    Spot::TopMiddle,
-    Spot::TopRight,
-    Spot::LeftMiddle,
-    Spot::RightMiddle,
-];
-
-impl Spot {
-    pub fn vertical(self) -> bool {
-        matches!(self, Spot::LeftMiddle | Spot::RightMiddle)
-    }
-    pub fn short_name(self) -> &'static str {
-        match self {
-            Spot::BottomLeft => "BL",
-            Spot::BottomMiddle => "BM",
-            Spot::BottomRight => "BR",
-            Spot::TopLeft => "TL",
-            Spot::TopMiddle => "TM",
-            Spot::TopRight => "TR",
-            Spot::LeftMiddle => "LM",
-            Spot::RightMiddle => "RM",
-        }
-    }
-}
-
-/// A rectangle in monitor pixels (origin at the monitor's top-left).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-/// Monitor and dock sizes in physical pixels. The dock is `long × short` horizontally, rotated on
-/// the side spots.
-#[derive(Clone, Copy, Debug)]
-pub struct SpotGeometry {
-    pub monitor_w: f32,
-    pub monitor_h: f32,
-    pub dock_long: f32,
-    pub dock_short: f32,
-    pub margin: f32,
-}
-
-impl SpotGeometry {
-    /// The M1 dock (about 560 × 56 DIPs, 12 DIP from the edge) on a monitor at `scale` (DPI / 96).
-    pub fn for_monitor(monitor_w: u32, monitor_h: u32, scale: f32) -> Self {
-        Self {
-            monitor_w: monitor_w as f32,
-            monitor_h: monitor_h as f32,
-            dock_long: 560.0 * scale,
-            dock_short: 56.0 * scale,
-            margin: 12.0 * scale,
-        }
-    }
-}
-
-/// Where the dock would sit at `spot`.
-pub fn spot_rect(g: &SpotGeometry, spot: Spot) -> Rect {
-    let (mw, mh, l, s, m) = (g.monitor_w, g.monitor_h, g.dock_long, g.dock_short, g.margin);
-    let left = m;
-    let center_x = (mw - l) / 2.0;
-    let right = mw - m - l;
-    let (x, y, w, h) = match spot {
-        Spot::BottomLeft => (left, mh - m - s, l, s),
-        Spot::BottomMiddle => (center_x, mh - m - s, l, s),
-        Spot::BottomRight => (right, mh - m - s, l, s),
-        Spot::TopLeft => (left, m, l, s),
-        Spot::TopMiddle => (center_x, m, l, s),
-        Spot::TopRight => (right, m, l, s),
-        Spot::LeftMiddle => (m, (mh - l) / 2.0, s, l),
-        Spot::RightMiddle => (mw - m - s, (mh - l) / 2.0, s, l),
-    };
-    Rect { x, y, w, h }
-}
-
-/// Tuning for [`region_score`]. Values were picked on synthetic frames; the spike prints real ones.
+/// Tuning for [`region_score`]. Picked on synthetic frames (T10), then retuned for gdi2 (T15): point sampling at half
+/// size reads smooth gradients as edges (T10: gdi2 up to +0.15 / +0.31 over 1:1 on m0 / m1), so `edge_full` went
+/// from 24 to 30.
 #[derive(Clone, Copy, Debug)]
 pub struct ScoreParams {
     /// Extra area scored around the dock on every side, as a fraction of the dock's short side
@@ -191,7 +102,7 @@ pub struct ScoreParams {
 
 impl Default for ScoreParams {
     fn default() -> Self {
-        Self { pad: 0.5, edge_full: 24.0, std_full: 64.0, edge_weight: 0.75 }
+        Self { pad: 0.5, edge_full: 30.0, std_full: 64.0, edge_weight: 0.75 }
     }
 }
 
@@ -219,25 +130,81 @@ pub fn region_score(t: &Thumb, x0: f32, y0: f32, x1: f32, y1: f32, p: &ScorePara
     p.edge_weight * edge + (1.0 - p.edge_weight) * var
 }
 
-/// Busy score for each of the eight spots, in [`SPOTS`] order.
-pub fn score_spots(t: &Thumb, g: &SpotGeometry, p: &ScoreParams) -> [f32; 8] {
-    let pad = g.dock_short * p.pad;
-    SPOTS.map(|spot| {
-        let r = spot_rect(g, spot);
-        region_score(
-            t,
-            (r.x - pad) / g.monitor_w,
-            (r.y - pad) / g.monitor_h,
-            (r.x + r.w + pad) / g.monitor_w,
-            (r.y + r.h + pad) / g.monitor_h,
-            p,
-        )
-    })
+/// A spot's area as fractions of the monitor (x0, y0, x1, y1), already padded by the caller.
+pub type FracRect = (f32, f32, f32, f32);
+
+/// Busy score for each of the eight spots, in `dock_state::SPOTS` order, from their areas on one thumbnail (tests;
+/// placement scores each spot in its own strip).
+#[cfg(test)]
+pub fn score_rects(t: &Thumb, rects: &[FracRect; 8], p: &ScoreParams) -> [f32; 8] {
+    rects.map(|(x0, y0, x1, y1)| region_score(t, x0, y0, x1, y1, p))
+}
+
+#[cfg(windows)]
+pub use win::capture_rect;
+
+#[cfg(windows)]
+mod win {
+    use super::{DEFAULT_STEP, FrameRef, Thumb, thumbnail};
+    use win32::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, COLORONCOLOR, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, GdiFlush, GetDC, ReleaseDC, SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt,
+    };
+
+    /// One screen rectangle (physical px: x, y, w, h), grabbed with GDI `StretchBlt` to half size (point sampling) and
+    /// shrunk to an `out_w`-cell-wide thumbnail. None if any GDI call fails. Worker threads only; the frame never
+    /// leaves this function. Placement grabs four strips (the bottom, top, left and right spots) rather than the whole
+    /// monitor: about a third of the pixels on Jason's m1 (T15: whole-monitor m1 evaluations read 31–47 ms CPU).
+    pub fn capture_rect(r: (i32, i32, i32, i32), out_w: usize) -> Option<Thumb> {
+        let (sx, sy, sw, sh) = r;
+        let (w, h) = (sw / 2, sh / 2);
+        if w < 2 || h < 2 {
+            return None;
+        }
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return None;
+            }
+            let mem = CreateCompatibleDC(Some(screen));
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let mut out = None;
+            if let Ok(dib) = CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                let old = SelectObject(mem, dib.into());
+                SetStretchBltMode(mem, COLORONCOLOR);
+                let ok = StretchBlt(mem, 0, 0, w, h, Some(screen), sx, sy, sw, sh, SRCCOPY).as_bool();
+                let _ = GdiFlush();
+                if ok && !bits.is_null() {
+                    let pitch = w as usize * 4;
+                    let bytes = std::slice::from_raw_parts(bits as *const u8, pitch * h as usize);
+                    out = Some(thumbnail(&FrameRef { bgra: bytes, width: w as usize, height: h as usize, pitch }, out_w, DEFAULT_STEP));
+                }
+                SelectObject(mem, old);
+                let _ = DeleteObject(dib.into());
+            }
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            out
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock_state::{SPOTS, Spot};
 
     const W: usize = 640;
     const H: usize = 360;
@@ -261,9 +228,28 @@ mod tests {
         thumbnail(&FrameRef { bgra: &v, width: W, height: H, pitch }, THUMB_W, DEFAULT_STEP)
     }
 
-    /// The dock scaled to the 640×360 test frame (a 2560×1440 monitor at 100% / 4).
-    fn geom() -> SpotGeometry {
-        SpotGeometry { monitor_w: W as f32, monitor_h: H as f32, dock_long: 140.0, dock_short: 14.0, margin: 3.0 }
+    /// T10's spot geometry scaled to the 640×360 test frame (a 140 × 14 dock 3 px from the edges, rotated on the
+    /// sides), padded by half the short side, as fractions. Placement uses the real dock rects instead.
+    fn rects() -> [FracRect; 8] {
+        let (mw, mh, l, s, m) = (W as f32, H as f32, 140.0, 14.0, 3.0);
+        let pad = s * ScoreParams::default().pad;
+        SPOTS.map(|spot| {
+            let (x, y, w, h) = match spot {
+                Spot::BottomLeft => (m, mh - m - s, l, s),
+                Spot::BottomMiddle => ((mw - l) / 2.0, mh - m - s, l, s),
+                Spot::BottomRight => (mw - m - l, mh - m - s, l, s),
+                Spot::TopLeft => (m, m, l, s),
+                Spot::TopMiddle => ((mw - l) / 2.0, m, l, s),
+                Spot::TopRight => (mw - m - l, m, l, s),
+                Spot::LeftMiddle => (m, (mh - l) / 2.0, s, l),
+                Spot::RightMiddle => (mw - m - s, (mh - l) / 2.0, s, l),
+            };
+            ((x - pad) / mw, (y - pad) / mh, (x + w + pad) / mw, (y + h + pad) / mh)
+        })
+    }
+
+    fn score_spots(t: &Thumb, p: &ScoreParams) -> [f32; 8] {
+        score_rects(t, &rects(), p)
     }
 
     /// Text-like: 1 px dark strokes every 3 px, in rows of "lines" 8 px tall with 4 px gaps.
@@ -290,7 +276,7 @@ mod tests {
     #[test]
     fn flat_image_is_free_everywhere() {
         for g in [0u8, 128, 255] {
-            let s = score_spots(&thumb_of(|_, _| g), &geom(), &ScoreParams::default());
+            let s = score_spots(&thumb_of(|_, _| g), &ScoreParams::default());
             assert!(s.iter().all(|&v| v < 0.01), "gray {g}: {s:?}");
         }
     }
@@ -303,15 +289,15 @@ mod tests {
         let max_dev = t.luma.iter().map(|l| (l - mean).abs()).fold(0.0, f32::max);
         assert!(max_dev < 40.0, "cell means vary by {max_dev}");
         // ...but the edge measure calls every spot busy.
-        let s = score_spots(&t, &geom(), &ScoreParams::default());
+        let s = score_spots(&t, &ScoreParams::default());
         assert!(s.iter().all(|&v| v > 0.6), "{s:?}");
     }
 
     #[test]
     fn one_hard_edge_is_much_less_busy_than_text() {
         // Left half black, right half white: a window edge or a dark panel, not clutter.
-        let split = score_spots(&thumb_of(|x, _| if x < W / 2 { 0 } else { 255 }), &geom(), &ScoreParams::default());
-        let txt = score_spots(&thumb_of(text), &geom(), &ScoreParams::default());
+        let split = score_spots(&thumb_of(|x, _| if x < W / 2 { 0 } else { 255 }), &ScoreParams::default());
+        let txt = score_spots(&thumb_of(text), &ScoreParams::default());
         let bm = 1; // bottom middle straddles the split
         assert!(split[bm] < txt[bm] / 2.0, "split {} vs text {}", split[bm], txt[bm]);
         // Away from the split the halves are flat.
@@ -322,7 +308,7 @@ mod tests {
     fn busy_region_is_localized() {
         // Text only in the bottom-right corner (where the BR spot sits).
         let t = thumb_of(|x, y| if x > W * 5 / 8 && y > H * 3 / 4 { text(x, y) } else { 200 });
-        let s = score_spots(&t, &geom(), &ScoreParams::default());
+        let s = score_spots(&t, &ScoreParams::default());
         let br = SPOTS.iter().position(|&p| p == Spot::BottomRight).unwrap();
         assert!(s[br] > 0.5, "{s:?}");
         for (i, &v) in s.iter().enumerate() {
@@ -336,25 +322,8 @@ mod tests {
     fn a_left_edge_column_marks_only_the_left_spots() {
         // A busy column down the left side (a sidebar), the rest plain.
         let t = thumb_of(|x, y| if x < 40 { text(x, y) } else { 220 });
-        let s = score_spots(&t, &geom(), &ScoreParams::default());
+        let s = score_spots(&t, &ScoreParams::default());
         let busy: Vec<Spot> = SPOTS.iter().zip(s).filter(|(_, v)| *v > 0.2).map(|(p, _)| *p).collect();
         assert_eq!(busy, vec![Spot::BottomLeft, Spot::TopLeft, Spot::LeftMiddle], "{s:?}");
-    }
-
-    #[test]
-    fn spot_geometry() {
-        let g = SpotGeometry::for_monitor(2560, 1440, 1.5);
-        for spot in SPOTS {
-            let r = spot_rect(&g, spot);
-            assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 2560.0 && r.y + r.h <= 1440.0, "{spot:?} {r:?}");
-            assert_eq!(spot.vertical(), r.h > r.w, "{spot:?}");
-        }
-        let bm = spot_rect(&g, Spot::BottomMiddle);
-        assert!((bm.x + bm.w / 2.0 - 1280.0).abs() < 0.01);
-        assert_eq!(bm.y + bm.h, 1440.0 - 18.0);
-        let (bl, br) = (spot_rect(&g, Spot::BottomLeft), spot_rect(&g, Spot::BottomRight));
-        assert!(bl.x + bl.w <= bm.x && bm.x + bm.w <= br.x, "bottom spots overlap");
-        let lm = spot_rect(&g, Spot::LeftMiddle);
-        assert!((lm.y + lm.h / 2.0 - 720.0).abs() < 0.01);
     }
 }
