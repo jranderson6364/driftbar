@@ -20,7 +20,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 |---|---|---|
 | S Spec | Yes, approved by Jason | 2026-11-17 |
 | K Style board (vertical dock) | Yes: Jason picked B Split (DECISIONS #34) | 2026-11-17 |
-| V Slice (borderless capture, glide, vertical capsule) | Step 1 (capture) passed, T10; steps 2–3 open | |
+| V Slice (borderless capture, glide, vertical capsule) | Steps 1 (capture, T10) and 2 (glide incl. monitor crossing, T12, by eye) passed; step 3 open: B's two-part clip | |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
@@ -36,7 +36,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T09 Polish (wave 5) | `t09-polish` (done) | squash of claude/feat-t09-3b9c5b (173646a) | tasks/T09-polish.md | **merged** 2026-11-17 | 81 + 183 tests. **Feel and stacked clock approved by Jason by eye** (takeover on). Not verified: 60 fps recording, reduced motion live |
 | T10 Capture spike (M2 slice step 1) | `t10-capture` (done) | squash of claude/feat-t10-ed8d26 (a901ab1) | tasks/T10-capture-spike.md | **merged** 2026-11-17 | Passed: GDI half-size, 7.8/16.4 ms, +0 MB, no border possible (DECISIONS #33) |
 | T11 Vertical style board (M2 K) | `t11-board` (done) | branch claude/feat-t11-8b3888 (bedfc9d), not merged | tasks/T11-vertical-board.md | **done** | Jason picked B; written into STYLE.md |
-| T12 Glide spike (M2 slice steps 2–3) | `t12-glide` (done) | branch claude/feat-t12-0986d8 (9b891d3), not merged | tasks/T12-glide-spike.md | **done, eye check open** | (a) SetWindowPos: 120 Hz, 0 frames > 25 ms, 105–117 MB. Open: by-eye run with Jason; B's two-part clip |
+| T12 Glide spike (M2 slice steps 2–3) | `t12-glide` (done) | branch claude/feat-t12-0986d8 (9b891d3), not merged | tasks/T12-glide-spike.md | **done** | (a) SetWindowPos: 120 Hz, 0 frames > 25 ms, 105–117 MB. **Jason watched: smooth, including the monitor crossing** (plain move, no fade needed). Open: B's two-part clip |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
