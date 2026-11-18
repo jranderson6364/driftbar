@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { parseMs, parsePx } from "$lib/dockState";
 import { formatDate, formatTime } from "$lib/clock";
+import { formatShortDate } from "$lib/dock/clockFormat";
 const css: string = readFileSync(new URL("./tokens.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 /** The declarations of the first block whose selector line is exactly `selector` (nested media blocks included). */
@@ -124,5 +125,55 @@ describe("tokens.css (T09)", () => {
     expect(longestDate.length + 2).toBeLessThanOrEqual(ch("--clock-date-w"));
     expect(light["--clock-time-w"]).toMatch(/ch$/);
     expect(light["--clock-date-w"]).toMatch(/ch$/);
+  });
+});
+
+describe("tokens.css (T16, option B)", () => {
+  const light = block(":root");
+
+  it("the glide and teleport tokens equal the backend's GLIDE_MS and TELEPORT_MS (glide.rs can't read CSS)", () => {
+    const rs: string = readFileSync(new URL("../../src-tauri/src/glide.rs", import.meta.url), "utf8");
+    for (const [token, name] of [["--t-glide", "GLIDE_MS"], ["--t-teleport", "TELEPORT_MS"]]) {
+      const m = new RegExp(`pub const ${name}: f64 = ([\\d.]+);`).exec(rs);
+      expect(m, `${name} in glide.rs`).not.toBeNull();
+      expect(parseMs(light[token]), token).toBe(Number(m![1]));
+    }
+    expect(parseMs(light["--t-glide"])).toBeLessThanOrEqual(400); // DECISIONS #34
+    expect(parseMs(light["--t-teleport"]) / 2).toBeLessThanOrEqual(250); // about 200 ms each way (DECISIONS #36)
+  });
+
+  it("is a little denser (DECISIONS #37) without shrinking the hit areas", () => {
+    expect(parsePx(light["--icon-hit"])).toBe(40);
+    expect(parsePx(light["--group-gap"])).toBeLessThan(14);
+    expect(parsePx(light["--icon-gap"])).toBeLessThan(8);
+    const scale = Number(light["--dock-scale-hidpi"]);
+    expect(scale).toBeGreaterThan(0.5);
+    expect(scale).toBeLessThanOrEqual(1);
+    expect(Number(light["--dock-scale-dpr"])).toBeGreaterThan(1);
+  });
+
+  it("the compact now playing slot holds previous, play-pause and next (DECISIONS #38)", () => {
+    expect(2 * parsePx(light["--np-skip"]) + parsePx(light["--art"])).toBe(parsePx(light["--np-slot"]));
+  });
+
+  it("has the board's vertical sizes", () => {
+    expect(light["--dock-w-vertical"]).toBe(light["--dock-h"]); // 56: the capsule turned 90 degrees
+    expect(light["--pill-w-vertical"]).toBe(light["--pill-h"]); // 28
+    expect(parsePx(light["--island-gap"])).toBe(8);
+    expect(light["--dock-pad-vertical"]).toBe("10px 8px"); // DECISIONS #37
+    // 8 px each side of the 56 px column leaves exactly the 40 px hit area.
+    expect(parsePx(light["--dock-w-vertical"]) - 2 * 8).toBe(parsePx(light["--icon-hit"]));
+    for (const k of ["--pill-pad-vertical", "--tip-r", "--tip-gap", "--tip-pad"]) expect(light[k], k).toBeTruthy();
+  });
+
+  it("the vertical date slot fits the longest month and day of a whole year (en-US)", () => {
+    let longest = "";
+    for (let d = 0; d < 366; d++) {
+      const s = formatShortDate(new Date(2026, 0, 1 + d), "en-US");
+      if (s.length > longest.length) longest = s;
+    }
+    expect(longest.length).toBe(6); // "Jan 10"
+    expect(longest.length).toBeLessThanOrEqual(parseFloat(light["--clock-date-w-vertical"]));
+    expect(light["--clock-date-w-vertical"]).toMatch(/ch$/);
   });
 });

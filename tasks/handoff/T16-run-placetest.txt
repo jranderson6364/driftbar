@@ -1,0 +1,84 @@
+﻿launched pid 41768, mode DRIFTBAR_PLACE_TEST=1, cycles 2
+private working set (driftbar tree) during the run: max 134.6 MB, last 60.4 MB, 16 samples
+driftbar still running: False
+--- debug.log (this run) ---
+2026-11-17 22:06:37.885 launch v0.1.0
+2026-11-17 22:06:37.885 DRIFTBAR_NO_TAKEOVER=1: taskbar takeover skipped (no crash-recovery restore either; the taskbar is untouched)
+2026-11-17 22:06:37.886 glass: Backdrop (EnableTransparency on=true, ColorPrevalence on=false, DRIFTBAR_GLASS=None)
+2026-11-17 22:06:37.892 backdrop attached
+2026-11-17 22:06:37.896 hotkey: registered Alt+Space (is_registered=true)
+2026-11-17 22:06:38.011 window ready: search
+2026-11-17 22:06:38.035 placement: m0 \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } work Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } scale 1 primary true
+2026-11-17 22:06:38.035 placement: m1 \\?\DISPLAY#SDC416D#4&17094a72&1&UID8388688#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } work Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } scale 1.75 primary false
+2026-11-17 22:06:38.037 placement: union box 1621x778 logical, horizontal box (1621.0, 72.0), vertical box (72.0, 778.0) (max horizontal capsule 1605); window Rect { x: 150.0, y: 1004.0, w: 1621.0, h: 72.0 } at \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bottom-middle
+2026-11-17 22:06:38.047 window ready: dock (data-glass=native, collapse-delay=300ms, expand=240ms, collapse=200ms, ease=cubic-bezier(.3, .7, .4, 1), reduced-motion=false, max-width=1605)
+2026-11-17 22:06:38.049 placement: first page shape 859x56 logical; window Rect { x: 150.0, y: 1004.0, w: 1621.0, h: 72.0 }; capsule on screen Rect { x: 531.0, y: 1012.0, w: 859.0, h: 56.0 }
+2026-11-17 22:06:38.063 startup: dock ready 177 ms after launch (deadline 5 s); takeover kept
+2026-11-17 22:06:38.063 dock shown
+2026-11-17 22:06:38.065 place test: ON, 2 monitors, 15 steps per cycle, cycles Some(2)
+2026-11-17 22:06:41.424 glide: m0 bottom-middle -> m0 bottom-right | 40 frames, intervals p50 8.3 p95 9.4 max 16.8 ms, 0 over 25 ms | apply p50 3.11 max 7.05 ms | region+clip updates 36 | readback mismatching frames 0
+2026-11-17 22:06:41.426 window ready: dock landed bottom-right horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:06:44.791 glide: m0 bottom-right -> m0 top-right | 35 frames, intervals p50 8.5 p95 17.2 max 17.3 ms, 0 over 25 ms | apply p50 0.82 max 3.96 ms | region+clip updates 0 | readback mismatching frames 0
+2026-11-17 22:06:44.794 window ready: dock landed top-right horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:06:48.158 glide: m0 top-right -> m0 top-middle | 40 frames, intervals p50 8.3 p95 9.0 max 17.1 ms, 0 over 25 ms | apply p50 3.05 max 6.36 ms | region+clip updates 36 | readback mismatching frames 0
+2026-11-17 22:06:48.160 window ready: dock landed top-middle horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:06:51.524 glide: m0 top-middle -> m0 top-left | 39 frames, intervals p50 8.4 p95 10.0 max 17.0 ms, 0 over 25 ms | apply p50 2.93 max 7.63 ms | region+clip updates 35 | readback mismatching frames 0
+2026-11-17 22:06:51.528 window ready: dock landed top-left horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:06:54.891 glide: m0 top-left -> m0 bottom-left | 40 frames, intervals p50 8.3 p95 9.2 max 17.1 ms, 0 over 25 ms | apply p50 0.99 max 3.36 ms | region+clip updates 0 | readback mismatching frames 0
+2026-11-17 22:06:54.893 window ready: dock landed bottom-left horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:06:57.930 backdrop: island sprite created (option B, two sprites)
+2026-11-17 22:06:58.279 glide: m0 bottom-left -> m0 left-middle | 35 frames, intervals p50 8.6 p95 16.3 max 16.9 ms, 0 over 25 ms | apply p50 5.01 max 9.96 ms | region+clip updates 33 | readback mismatching frames 0 | box change
+2026-11-17 22:06:58.291 window ready: dock landed left-middle vertical full: main 56x570, island 56x184, gap 8
+2026-11-17 22:07:01.295 place test: mode -> Pill
+2026-11-17 22:07:01.296 dock mode: Pill (seq 1)
+2026-11-17 22:07:04.299 place test: mode -> Full
+2026-11-17 22:07:04.301 dock mode: Full (seq 2)
+2026-11-17 22:07:07.658 glide: m0 left-middle -> m0 right-middle | 40 frames, intervals p50 8.3 p95 10.1 max 16.9 ms, 0 over 25 ms | apply p50 0.91 max 1.91 ms | region+clip updates 0 | readback mismatching frames 0
+2026-11-17 22:07:07.661 window ready: dock landed right-middle vertical full: main 56x570, island 56x184, gap 8
+2026-11-17 22:07:11.039 glide: m0 right-middle -> m0 bottom-middle | 38 frames, intervals p50 8.4 p95 13.4 max 17.1 ms, 0 over 25 ms | apply p50 4.63 max 7.43 ms | region+clip updates 37 | readback mismatching frames 0 | box change
+2026-11-17 22:07:11.046 window ready: dock landed bottom-middle horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:07:14.468 glide: m0 bottom-middle -> m1 bottom-middle | 44 frames, intervals p50 8.2 p95 16.9 max 27.7 ms, 1 over 25 ms | apply p50 1.77 max 24.81 ms | region+clip updates 42 | readback mismatching frames 0 | DPI change: p=0.52 scale 1->1.75 | teleport
+2026-11-17 22:07:14.471 window ready: dock landed bottom-middle horizontal full: main 687x45, island none, gap 8
+2026-11-17 22:07:17.862 glide: m1 bottom-middle -> m1 right-middle | 22 frames, intervals p50 16.3 p95 21.7 max 24.1 ms, 0 over 25 ms | apply p50 7.72 max 12.24 ms | region+clip updates 22 | readback mismatching frames 0 | box change
+2026-11-17 22:07:17.868 window ready: dock landed right-middle vertical full: main 45x502, island 45x147, gap 6.4
+2026-11-17 22:07:21.275 glide: m1 right-middle -> m0 right-middle | 45 frames, intervals p50 8.4 p95 9.6 max 25.9 ms, 1 over 25 ms | apply p50 2.16 max 20.82 ms | region+clip updates 44 | readback mismatching frames 0 | DPI change: p=0.52 scale 1.75->1 | teleport
+2026-11-17 22:07:21.278 window ready: dock landed right-middle vertical full: main 56x570, island 56x184, gap 8
+2026-11-17 22:07:24.694 glide: m0 right-middle -> m1 bottom-middle | 38 frames, intervals p50 8.4 p95 17.2 max 46.0 ms, 1 over 25 ms | apply p50 1.93 max 32.21 ms | region+clip updates 37 | readback mismatching frames 0 | DPI change: p=0.52 scale 1->1.75 | teleport
+2026-11-17 22:07:24.697 window ready: dock landed bottom-middle horizontal full: main 687x45, island none, gap 8
+2026-11-17 22:07:28.117 glide: m1 bottom-middle -> m0 bottom-middle | 42 frames, intervals p50 8.4 p95 16.9 max 25.5 ms, 1 over 25 ms | apply p50 1.77 max 23.61 ms | region+clip updates 41 | readback mismatching frames 0 | DPI change: p=0.51 scale 1.75->1 | teleport
+2026-11-17 22:07:28.120 window ready: dock landed bottom-middle horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:07:28.136 place test cycle 1: 13 glides, 563 readback checks, 0 mismatching
+2026-11-17 22:07:31.491 glide: m0 bottom-middle -> m0 bottom-right | 40 frames, intervals p50 8.3 p95 9.3 max 16.7 ms, 0 over 25 ms | apply p50 3.02 max 8.46 ms | region+clip updates 36 | readback mismatching frames 0
+2026-11-17 22:07:31.493 window ready: dock landed bottom-right horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:07:34.867 glide: m0 bottom-right -> m0 top-right | 37 frames, intervals p50 8.4 p95 17.1 max 17.5 ms, 0 over 25 ms | apply p50 0.82 max 1.90 ms | region+clip updates 0 | readback mismatching frames 0
+2026-11-17 22:07:34.870 window ready: dock landed top-right horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:07:38.233 glide: m0 top-right -> m0 top-middle | 37 frames, intervals p50 8.4 p95 17.1 max 17.2 ms, 0 over 25 ms | apply p50 3.08 max 5.73 ms | region+clip updates 32 | readback mismatching frames 0
+2026-11-17 22:07:38.235 window ready: dock landed top-middle horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:07:41.598 glide: m0 top-middle -> m0 top-left | 37 frames, intervals p50 8.3 p95 17.0 max 17.3 ms, 0 over 25 ms | apply p50 3.02 max 8.12 ms | region+clip updates 33 | readback mismatching frames 0
+2026-11-17 22:07:41.602 window ready: dock landed top-left horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:07:44.966 glide: m0 top-left -> m0 bottom-left | 39 frames, intervals p50 8.4 p95 10.0 max 17.3 ms, 0 over 25 ms | apply p50 0.89 max 1.76 ms | region+clip updates 0 | readback mismatching frames 0
+2026-11-17 22:07:44.969 window ready: dock landed bottom-left horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:07:48.349 glide: m0 bottom-left -> m0 left-middle | 38 frames, intervals p50 8.4 p95 15.0 max 22.3 ms, 0 over 25 ms | apply p50 4.73 max 16.09 ms | region+clip updates 37 | readback mismatching frames 0 | box change
+2026-11-17 22:07:48.359 window ready: dock landed left-middle vertical full: main 56x570, island 56x184, gap 8
+2026-11-17 22:07:51.364 place test: mode -> Pill
+2026-11-17 22:07:51.366 dock mode: Pill (seq 3)
+2026-11-17 22:07:54.369 place test: mode -> Full
+2026-11-17 22:07:54.371 dock mode: Full (seq 4)
+2026-11-17 22:07:57.724 glide: m0 left-middle -> m0 right-middle | 40 frames, intervals p50 8.4 p95 8.9 max 16.6 ms, 0 over 25 ms | apply p50 0.94 max 1.88 ms | region+clip updates 0 | readback mismatching frames 0
+2026-11-17 22:07:57.727 window ready: dock landed right-middle vertical full: main 56x570, island 56x184, gap 8
+2026-11-17 22:08:01.107 glide: m0 right-middle -> m0 bottom-middle | 34 frames, intervals p50 8.8 p95 16.0 max 16.8 ms, 0 over 25 ms | apply p50 5.25 max 9.61 ms | region+clip updates 33 | readback mismatching frames 0 | box change
+2026-11-17 22:08:01.113 window ready: dock landed bottom-middle horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:08:04.534 glide: m0 bottom-middle -> m1 bottom-middle | 43 frames, intervals p50 8.3 p95 16.9 max 38.6 ms, 1 over 25 ms | apply p50 1.50 max 30.03 ms | region+clip updates 41 | readback mismatching frames 0 | DPI change: p=0.51 scale 1->1.75 | teleport
+2026-11-17 22:08:04.541 window ready: dock landed bottom-middle horizontal full: main 687x45, island none, gap 8
+2026-11-17 22:08:07.931 glide: m1 bottom-middle -> m1 right-middle | 19 frames, intervals p50 17.8 p95 29.4 max 35.4 ms, 2 over 25 ms | apply p50 9.49 max 14.66 ms | region+clip updates 19 | readback mismatching frames 0 | box change
+2026-11-17 22:08:07.956 window ready: dock landed right-middle vertical full: main 45x502, island 45x147, gap 6.4
+2026-11-17 22:08:11.349 glide: m1 right-middle -> m0 right-middle | 46 frames, intervals p50 8.3 p95 11.3 max 24.8 ms, 0 over 25 ms | apply p50 2.14 max 23.21 ms | region+clip updates 44 | readback mismatching frames 0 | DPI change: p=0.52 scale 1.75->1 | teleport
+2026-11-17 22:08:11.353 window ready: dock landed right-middle vertical full: main 56x570, island 56x184, gap 8
+2026-11-17 22:08:14.774 glide: m0 right-middle -> m1 bottom-middle | 43 frames, intervals p50 8.5 p95 10.9 max 32.3 ms, 1 over 25 ms | apply p50 2.27 max 26.22 ms | region+clip updates 42 | readback mismatching frames 0 | DPI change: p=0.51 scale 1->1.75 | teleport
+2026-11-17 22:08:14.776 window ready: dock landed bottom-middle horizontal full: main 687x45, island none, gap 8
+2026-11-17 22:08:18.183 glide: m1 bottom-middle -> m0 bottom-middle | 40 frames, intervals p50 8.4 p95 17.1 max 34.0 ms, 1 over 25 ms | apply p50 1.76 max 27.25 ms | region+clip updates 39 | readback mismatching frames 0 | DPI change: p=0.51 scale 1.75->1 | teleport
+2026-11-17 22:08:18.187 window ready: dock landed bottom-middle horizontal full: main 859x56, island none, gap 8
+2026-11-17 22:08:18.187 place test cycle 2: 13 glides, 558 readback checks, 0 mismatching
+2026-11-17 22:08:18.188 place test: cycles done; resting 15 s, then quitting
+2026-11-17 22:08:33.190 place test: quitting
+2026-11-17 22:08:33.193 DRIFTBAR_NO_TAKEOVER=1: restore skipped (nothing was taken over)

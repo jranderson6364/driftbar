@@ -7,8 +7,13 @@
   // Placement (T14): at rest the capsules are laid out at the backend's anchor (`layoutCapsules`, the backend's rule);
   // while the dock glides the backend owns their window-relative rects and sends them (`dock-placement`, phase `move`).
   // Slots, in fixed order: clock · apps · now playing · status · search button. Each is owned by one task. They get
-  // the orientation through the ORIENTATION_CONTEXT context (T16 builds their vertical layouts; until then a vertical
-  // dock shows its glass with the contents hidden).
+  // the orientation through the ORIENTATION_CONTEXT context.
+  // T16 (option B, STYLE "Vertical dock"): both layouts stay mounted and laid out, each tree under a fixed orientation
+  // (`Oriented`): the bottom dock's row (and its pill) in the main capsule, and the vertical column (apps, media,
+  // search; the vertical pill) in the main capsule plus the clock and status in the info island. Only the current
+  // orientation's layers are visible and interactive (`inert` otherwise); during a horizontal <-> vertical glide they
+  // crossfade on the glide's progress (`mixAt`). Measuring the hidden tree needs no DOM flush, so a glide's `start`
+  // reports the destination's real sizes at once.
   import "../styles/tokens.css";
   import { onMount, setContext } from "svelte";
   import Pill from "$lib/Pill.svelte";
@@ -17,13 +22,19 @@
   import NowPlaying from "$lib/dock/NowPlaying.svelte";
   import Status from "$lib/dock/Status.svelte";
   import SearchButton from "$lib/dock/SearchButton.svelte";
+  import Oriented from "$lib/dock/Oriented.svelte";
+  import { installDevMock } from "$lib/dock/devMock";
   import { msUntilNextMinute } from "$lib/clock";
   import {
     contentAt,
+    columnMax,
     DockController,
+    dockScaleFor,
+    edgeOf,
     ISLAND_GAP,
     layoutCapsules,
     lerpShapes,
+    mixAt,
     ModeSync,
     ORIENTATION_CONTEXT,
     parseEase,
@@ -31,39 +42,57 @@
     parsePx,
     pinnedStyle,
     pinOf,
+    restMix,
     sameShapes,
     SeqGate,
+    teleportMix,
     transitionClock,
     transitionPlan,
     VERTICAL_FULL,
     VERTICAL_PILL,
+    verticalShapes,
     type Anchor,
     type CapsuleRect,
     type Crossfade,
     type DockRects,
     type DockShapes,
+    type Edge,
     type Mode,
     type Opacities,
     type Orientation,
     type OrientationContext,
+    type OrientationMix,
     type Pin,
   } from "$lib/dockState";
   import { dockHide, dockReady, dockStartup, getDockMode, getGlass, glassAttr, layoutDock, onDockMode, onPlacement, setDockShapes, showDockMenu, windowReady, type BackendMode, type PlacementEvent } from "$lib/ipc";
+
+  // Dev only (`npm run dev` in a plain browser): `?orientation=vertical` (with `&spot=`, `&mode=`) fakes the backend
+  // so the layout can be seen without Tauri. Installed before the slots mount (they call the backend in their own
+  // onMount, which runs before this page's). Dead code in release builds, so the bundler drops the module.
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has("orientation")) installDevMock(new URLSearchParams(location.search));
 
   // One 60 Hz frame: the first frame of a transition counts as this much elapsed, so it moves at once (T09).
   const FRAME_MS = 1000 / 60;
 
   let now = $state(new Date());
   let orientation = $state<Orientation>("horizontal");
+  let edge = $state<Edge | null>(null);
   setContext<OrientationContext>(ORIENTATION_CONTEXT, {
     get current() {
       return orientation;
+    },
+    get edge() {
+      return edge;
     },
   });
   let surface: HTMLDivElement;
   let islandEl: HTMLDivElement;
   let dockContent: HTMLDivElement;
   let pillContent: HTMLDivElement;
+  // T16: the vertical layers (the main capsule's column, the vertical pill, the info island's contents).
+  let dockV: HTMLDivElement;
+  let pillV: HTMLDivElement;
+  let infoContent: HTMLDivElement;
 
   onMount(() => {
     const css = getComputedStyle(document.documentElement);
@@ -77,11 +106,34 @@
     const dockH = parsePx(tok("--dock-h"));
     const pillH = parsePx(tok("--pill-h"));
     const margin = parsePx(tok("--dock-offset"));
-    // Option B's sizes until T16's vertical layout measures its own (STYLE "Vertical dock"; tokens requested from T16).
+    // Option B (STYLE "Vertical dock"): fixed widths from the tokens, heights measured from the column layers (the
+    // column grows with open apps). The reference sizes only stand in for a layer that measures 0.
     const vw = tokPx("--dock-w-vertical", VERTICAL_FULL.main.w);
+    const pillVw = tokPx("--pill-w-vertical", VERTICAL_PILL.main.w);
     const gap = tokPx("--island-gap", ISLAND_GAP);
-    const verticalFull: DockShapes = { main: { w: vw, h: VERTICAL_FULL.main.h }, island: { w: vw, h: VERTICAL_FULL.island!.h }, gap };
-    const verticalPill: DockShapes = { main: { w: tokPx("--pill-w-vertical", VERTICAL_PILL.main.w), h: VERTICAL_PILL.main.h } };
+    // DECISIONS #37: the per-monitor dock scale `k`. The layers are drawn at `k` (a CSS scale about their centre, so
+    // the slots lay out and measure as at 1) and every size reported to the backend is the measured size times `k`.
+    const scaleHidpi = parseFloat(tok("--dock-scale-hidpi"));
+    const scaleDpr = parseFloat(tok("--dock-scale-dpr"));
+    let k = 1;
+    const kNow = () => dockScaleFor(window.devicePixelRatio, scaleHidpi, scaleDpr);
+    /** Re-reads the scale (the window's monitor may have changed); true if it changed. */
+    const rescale = () => {
+      const next = kNow();
+      if (next === k) return false;
+      k = next;
+      document.documentElement.style.setProperty("--dock-k", String(k));
+      return true;
+    };
+    const vertical = (mode: Mode): DockShapes =>
+      verticalShapes(mode, {
+        width: vw * k,
+        pillWidth: pillVw * k,
+        mainH: (dockV.offsetHeight || VERTICAL_FULL.main.h) * k,
+        islandH: (infoContent.offsetHeight || VERTICAL_FULL.island!.h) * k,
+        pillH: (pillV.offsetHeight || VERTICAL_PILL.main.h) * k,
+        gap: gap * k,
+      });
 
     // The widest horizontal capsule the window box holds (logical px) once laid out; content is clamped to it.
     let maxWidth = Number.POSITIVE_INFINITY;
@@ -93,14 +145,19 @@
     const clampW = (w: number) => Math.min(w, maxWidth);
     // Live targets: read on every frame, so a slot resizing mid-animation still lands on the right shape.
     const target = (mode: Mode): DockShapes => {
-      if (orientation === "vertical") return mode === "full" ? verticalFull : verticalPill;
-      return mode === "full" ? { main: { w: clampW(dockContent.offsetWidth), h: dockH } } : { main: { w: clampW(pillContent.offsetWidth), h: pillH } };
+      if (orientation === "vertical") return vertical(mode);
+      return mode === "full" ? { main: { w: clampW(dockContent.offsetWidth * k), h: dockH * k } } : { main: { w: clampW(pillContent.offsetWidth * k), h: pillH * k } };
     };
 
     let shape: DockShapes = { main: { w: 0, h: dockH } };
     let opacity: Opacities = { dock: 1, pill: 0 };
     // The content fade around a monitor crossing (dock-placement contentOpacity); 1 at rest.
     let contentFade = 1;
+    // T16: how much of each orientation's contents shows. It blends only during a horizontal <-> vertical glide, from
+    // `mixFrom` (what showed at the glide's start) toward `mixTo` on the glide's progress.
+    let mix: OrientationMix = restMix("horizontal");
+    let mixFrom: OrientationMix = mix;
+    let mixTo: Orientation = "horizontal";
     let frame = 0;
     let animating = false;
     let laidOut = false;
@@ -128,8 +185,13 @@
       place(islandEl, r.island);
     };
     const drawContent = () => {
-      dockContent.style.opacity = String(opacity.dock * contentFade);
-      pillContent.style.opacity = String(opacity.pill * contentFade);
+      const dock = opacity.dock * contentFade;
+      const pill = opacity.pill * contentFade;
+      dockContent.style.opacity = String(dock * mix.horizontal);
+      pillContent.style.opacity = String(pill * mix.horizontal);
+      dockV.style.opacity = String(dock * mix.vertical);
+      infoContent.style.opacity = String(dock * mix.vertical);
+      pillV.style.opacity = String(pill * mix.vertical);
     };
 
     // `force` re-sends the window region even if the shape didn't change (a snap); during a transition an unchanged
@@ -182,25 +244,44 @@
       if (!surface.matches(":hover") && !islandEl.matches(":hover")) ctrl.leave();
     };
 
-    // A slot changed width: move the clip to the new size (at rest; a running animation reads it live).
-    const resizes = new ResizeObserver(() => {
-      if (laidOut && !hidden && !animating) snapTo(ctrl.current);
+    // A slot changed size: move the clip to the new size (at rest; a running animation reads it live). Only the current
+    // orientation's layers count: the other tree resizes too (an app opens) but isn't on screen.
+    const resizes = new ResizeObserver((entries) => {
+      if (!laidOut || hidden || animating) return;
+      const current: Element[] = orientation === "vertical" ? [dockV, pillV, infoContent] : [dockContent, pillContent];
+      if (entries.some((e) => current.includes(e.target))) snapTo(ctrl.current);
     });
-    resizes.observe(dockContent);
-    resizes.observe(pillContent);
+    for (const el of [dockContent, pillContent, dockV, pillV, infoContent]) resizes.observe(el);
 
     // Placement (T14). `layout` / `end`: lay out at the new anchor; `start`: switch orientation and report the
     // destination's sizes; `move`: draw the backend's rects.
     const gate = new SeqGate();
+    // Cap the vertical column so the pair fits the box (the apps list scrolls inside it; Apps.svelte).
+    const fitColumn = (ev: PlacementEvent) => {
+      if (ev.orientation !== "vertical") return;
+      // In the column's own (unscaled) px: the budget is in window px, the column is drawn at `k`.
+      const max = `${columnMax(ev.boxHeight, (infoContent.offsetHeight || VERTICAL_FULL.island!.h) * k, gap * k) / k}px`;
+      if (dockV.style.maxHeight !== max) dockV.style.maxHeight = max;
+    };
     const settle = (ev: PlacementEvent) => {
+      rescale();
+      fitColumn(ev);
       anchor = ev.anchor;
       box = { w: ev.boxWidth, h: ev.boxHeight };
       pin = ev.pin;
       maxWidth = ev.maxWidth;
       orientation = ev.orientation;
+      edge = edgeOf(ev.spot);
       gliding = false;
       contentFade = 1;
+      mix = mixFrom = restMix(ev.orientation);
+      mixTo = ev.orientation;
       if (laidOut && !hidden) snapTo(ctrl.current);
+      // One debug.log line per landing (T16): the sizes the page reported there, so a run shows option B's shapes.
+      if (ev.phase === "end") {
+        const sz = (c?: { w: number; h: number } | null) => (c && c.h >= 1 ? `${Math.round(c.w)}x${Math.round(c.h)}` : "none");
+        void windowReady(`dock landed ${ev.spot} ${ev.orientation} ${ctrl.current}: main ${sz(shape.main)}, island ${sz(shape.island)}, gap ${shape.gap ?? ISLAND_GAP}`);
+      }
     };
     const onPlace = (ev: PlacementEvent) => {
       if (!gate.accept(ev.seq)) return;
@@ -210,6 +291,11 @@
         gliding = true;
         box = { w: ev.boxWidth, h: ev.boxHeight };
         pin = ev.pin;
+        edge = edgeOf(ev.spot);
+        // The split or merge crossfade starts from whatever shows now, so a retarget mid-glide continues smoothly.
+        mixFrom = mix;
+        mixTo = ev.orientation;
+        fitColumn(ev);
         if (ev.orientation !== orientation) {
           orientation = ev.orientation;
           snapTo(ctrl.current); // reports the destination orientation's sizes; the rects stay the backend's
@@ -218,8 +304,17 @@
         box = { w: ev.boxWidth, h: ev.boxHeight };
         pin = ev.pin;
         drawRects(ev.shapes);
-        if (ev.contentOpacity !== contentFade) {
+        // A teleport (DECISIONS #36) swaps the contents at the jump; a glide crossfades them on its progress.
+        const next = ev.cross ? teleportMix(mixTo, mixFrom, ev.progress) : mixAt(mixTo, mixFrom, ev.progress, xf);
+        // After a teleport's jump the window is on the other monitor: re-report the sizes at its dock scale. The
+        // backend uses them from the next frame, while the shape is still growing out of nothing.
+        if (ev.cross && ev.progress >= 0.5 && rescale()) {
+          fitColumn(ev);
+          snapTo(ctrl.current);
+        }
+        if (ev.contentOpacity !== contentFade || next.horizontal !== mix.horizontal || next.vertical !== mix.vertical) {
           contentFade = ev.contentOpacity;
+          mix = next;
           drawContent();
         }
       }
@@ -341,19 +436,43 @@
 <svelte:window oncontextmenu={(e) => e.preventDefault()} />
 
 <div class="surface" bind:this={surface} oncontextmenu={onContextMenu} role="toolbar" tabindex="-1" data-orientation={orientation}>
-  <div class="layer dock" bind:this={dockContent}>
-    <Clock />
-    <Apps />
-    <NowPlaying />
-    <Status />
-    <SearchButton />
+  <div class="layer dock" bind:this={dockContent} inert={orientation !== "horizontal"}>
+    <Oriented orientation="horizontal">
+      <Clock />
+      <Apps />
+      <NowPlaying />
+      <Status />
+      <SearchButton />
+    </Oriented>
   </div>
-  <div class="layer pill" bind:this={pillContent}>
-    <Pill {now} />
+  <div class="layer pill" bind:this={pillContent} inert={orientation !== "horizontal"}>
+    <Oriented orientation="horizontal">
+      <Pill {now} />
+    </Oriented>
+  </div>
+  <!-- T16: option B's main capsule (vertical): apps, media, search; and the vertical pill. -->
+  <div class="layer column" bind:this={dockV} inert={orientation !== "vertical"} style="opacity: 0">
+    <Oriented orientation="vertical">
+      <Apps />
+      <NowPlaying />
+      <SearchButton />
+    </Oriented>
+  </div>
+  <div class="layer pill pill-v" bind:this={pillV} inert={orientation !== "vertical"} style="opacity: 0">
+    <Oriented orientation="vertical">
+      <Pill {now} />
+    </Oriented>
   </div>
 </div>
-<!-- Option B's info island (vertical only; T16 fills it with the stacked clock and status). Hidden otherwise. -->
-<div class="surface island" bind:this={islandEl} oncontextmenu={onContextMenu} role="toolbar" tabindex="-1" style="display: none"></div>
+<!-- Option B's info island (vertical only): the stacked clock and status. Hidden otherwise. -->
+<div class="surface island" bind:this={islandEl} oncontextmenu={onContextMenu} role="toolbar" tabindex="-1" style="display: none">
+  <div class="layer column" bind:this={infoContent} inert={orientation !== "vertical"} style="opacity: 0">
+    <Oriented orientation="vertical">
+      <Clock />
+      <Status />
+    </Oriented>
+  </div>
+</div>
 
 <style>
   :global(html),
@@ -378,17 +497,14 @@
     box-shadow: inset 0 1px 0 var(--rim-inner);
     outline: none;
   }
-  /* Until T16's vertical slot layouts: a vertical dock shows its glass only. */
-  .surface[data-orientation="vertical"] .layer {
-    visibility: hidden;
-  }
   /* Centred in the capsule both ways (T09; was bottom: 0, which sat 1 px high at rest), so during a transition each
      layer follows the capsule's centre: the pill's clock slides up as the capsule grows, the dock's contents settle. */
   .layer {
     position: absolute;
     left: 50%;
     top: 50%;
-    transform: translate(-50%, -50%);
+    /* DECISIONS #37: drawn at the monitor's dock scale (--dock-k, set by the script; 1 on most monitors). */
+    transform: translate(-50%, -50%) scale(var(--dock-k, 1));
     display: inline-flex;
     align-items: center;
     white-space: nowrap;
@@ -400,5 +516,17 @@
     height: var(--dock-h);
     padding: var(--dock-pad);
     gap: var(--group-gap);
+  }
+  /* T16: option B's columns (the main capsule's and the island's contents), --dock-w-vertical wide. */
+  .column {
+    box-sizing: border-box;
+    flex-direction: column;
+    width: var(--dock-w-vertical);
+    padding: var(--dock-pad-vertical);
+    gap: var(--group-gap);
+  }
+  /* The vertical pill holds nothing clickable: it must never take a click meant for the column under it. */
+  .pill-v {
+    pointer-events: none;
   }
 </style>

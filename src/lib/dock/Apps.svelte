@@ -4,7 +4,10 @@
   // app's windows by title (a native tooltip; the dock window is clipped to the capsule, so nothing drawn in
   // the page can show above it). Right-click: the native app menu (windows, pin/unpin, quit). Drag a pin to
   // reorder (saved to config).
-  import { onMount } from "svelte";
+  // T16: vertical, the same items in a column; run dots on the inner side (away from the screen edge), the foreground
+  // bar turned to 4 x 12; drag-reorder along the column.
+  import { getContext, onMount } from "svelte";
+  import { ORIENTATION_CONTEXT, type OrientationContext } from "$lib/dockState";
   import {
     appsLaunch,
     appsMenu,
@@ -29,6 +32,10 @@
     type DockItem,
   } from "$lib/ipc/apps";
 
+  const o = getContext<OrientationContext | undefined>(ORIENTATION_CONTEXT);
+  const vertical = $derived(o?.current === "vertical");
+  // The inner side: right of the icons on the left edge, left of them on the right edge (and by default).
+  const innerRight = $derived(o?.edge === "left");
   let pins = $state<AppEntry[]>([]);
   let groups = $state<AppWindows[]>([]);
   let icons = $state<Record<string, string | null>>({});
@@ -96,7 +103,8 @@
 
   // Drag to reorder pins: a press that moves past the threshold becomes a drag (pointer capture); the order
   // updates live and is saved on release. The click that follows a drag is swallowed.
-  type Drag = { pointerId: number; startX: number; from: number; centers: number[]; ids: string[]; start: AppEntry[]; active: boolean; at: number };
+  // Along the row, or down the column when vertical (the axis is fixed for the drag).
+  type Drag = { pointerId: number; axis: "x" | "y"; startX: number; from: number; centers: number[]; ids: string[]; start: AppEntry[]; active: boolean; at: number };
   let drag: Drag | null = null;
   let swallowClick = false;
   let pinEls: HTMLElement[] = $state([]);
@@ -107,19 +115,21 @@
     // the last pin made the next drag throw here).
     const els = pins.map((_, i) => pinEls[i]);
     if (els.some((el) => !el)) return;
+    const axis = vertical ? "y" : "x";
     const centers = els.map((el) => {
       const r = el.getBoundingClientRect();
-      return r.left + r.width / 2;
+      return axis === "y" ? r.top + r.height / 2 : r.left + r.width / 2;
     });
-    drag = { pointerId: e.pointerId, startX: e.clientX, from: index, centers, ids: pins.map((p) => p.id), start: pins.slice(), active: false, at: index };
+    drag = { pointerId: e.pointerId, axis, startX: axis === "y" ? e.clientY : e.clientX, from: index, centers, ids: pins.map((p) => p.id), start: pins.slice(), active: false, at: index };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
 
   function onPointerMove(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
-    if (!drag.active && Math.abs(e.clientX - drag.startX) < DRAG_THRESHOLD_PX) return;
+    const at = drag.axis === "y" ? e.clientY : e.clientX;
+    if (!drag.active && Math.abs(at - drag.startX) < DRAG_THRESHOLD_PX) return;
     drag.active = true;
-    const to = dropIndex(e.clientX, drag.centers, drag.from);
+    const to = dropIndex(at, drag.centers, drag.from);
     if (to !== drag.at) {
       drag.at = to;
       const byId = new Map(pins.map((p) => [p.id, p]));
@@ -167,7 +177,7 @@
 {/snippet}
 
 {#if view.pinned.length + view.running.length > 0}
-  <div class="apps">
+  <div class="apps" class:v={vertical} class:inner-right={innerRight}>
     {#each view.pinned as item, i (item.id)}
       <button
         class="app"
@@ -260,5 +270,42 @@
     align-self: stretch;
     margin: 6px 0;
     background: var(--separator);
+  }
+  /* Vertical (option B's main capsule). */
+  .v {
+    flex-direction: column;
+    /* The pair can't outgrow the window box (T14: at most boxHeight - 16). The page caps the column's height; then
+       the apps list shrinks and scrolls with the wheel, so media and search stay on screen. The list reaches the
+       capsule's sides (negative margin, padding back) so the run dots outside the hit area aren't clipped. */
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+    margin: 0 calc((var(--icon-hit) - var(--dock-w-vertical)) / 2);
+    padding: 0 calc((var(--dock-w-vertical) - var(--icon-hit)) / 2);
+  }
+  /* The list scrolls; its items keep their size. */
+  .v > * {
+    flex-shrink: 0;
+  }
+  .v .divider {
+    width: auto;
+    height: 1px;
+    margin: 0 6px;
+  }
+  /* Run dots on the inner side, centred on the icon, --run-gap from it; the foreground bar is --run-dot x --run-bar-w. */
+  .v .run {
+    top: 50%;
+    left: calc((var(--icon-hit) - var(--icon)) / 2 - var(--run-gap) - var(--run-dot));
+    transform: translateY(-50%);
+  }
+  .v.inner-right .run {
+    left: auto;
+    right: calc((var(--icon-hit) - var(--icon)) / 2 - var(--run-gap) - var(--run-dot));
+  }
+  .v .run.bar {
+    width: var(--run-dot);
+    height: var(--run-bar-w);
   }
 </style>

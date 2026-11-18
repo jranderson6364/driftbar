@@ -3,9 +3,13 @@
   // backend's status-changed events (no polling). Each indicator has a fixed size (tabular, fixed-width percent),
   // so a change never moves the dock. Absent parts (no Wi-Fi adapter, no battery) render no node at all.
   // Clicks: Wi-Fi → Quick Settings Wi-Fi list, volume → Quick Settings sound page, battery → Quick Settings.
-  import { onMount } from "svelte";
+  // T16: vertical (the info island), stacked under a horizontal separator; the battery % goes under its glyph.
+  import { getContext, onMount } from "svelte";
+  import { ORIENTATION_CONTEXT, type OrientationContext } from "$lib/dockState";
   import { batteryView, follow, onStatusChanged, statusGet, statusOpen, volumeView, wifiView, type Status, type StatusKind } from "$lib/ipc/widgets";
 
+  const o = getContext<OrientationContext | undefined>(ORIENTATION_CONTEXT);
+  const vertical = $derived(o?.current === "vertical");
   let status = $state<Status | null>(null);
 
   onMount(() => {
@@ -28,7 +32,7 @@
 </script>
 
 {#if wifi || volume || battery}
-  <div class="status">
+  <div class="status" class:v={vertical}>
     <span class="sep"></span>
 
     {#if wifi}
@@ -166,5 +170,27 @@
   }
   .pct.tinted {
     color: inherit;
+  }
+  /* Vertical: a column under a horizontal separator (the board's info island). */
+  .v {
+    flex-direction: column;
+    align-self: stretch;
+  }
+  .v .sep {
+    width: auto;
+    height: 1px;
+    align-self: stretch;
+    margin: 0 6px;
+    margin-bottom: calc(var(--group-gap) - var(--icon-gap));
+  }
+  .v .ind.wide {
+    flex-direction: column;
+    height: auto;
+    padding: calc(var(--icon-gap) / 2) 0;
+    border-radius: calc(var(--btn) / 2);
+  }
+  .v .pct {
+    min-width: 0;
+    text-align: center;
   }
 </style>

@@ -4,11 +4,15 @@
   // tooltip; click opens Windows' Notification Center with the calendar (status_open "calendar").
   // Keeps its own minute timer (msUntilNextMinute) and re-checks the minute when the window becomes visible
   // again, because a hidden WebView throttles timers.
-  import { onMount } from "svelte";
+  // T16: vertical (the info island), the time over "Nov 17" in a 6ch slot; the weekday is in the tooltip.
+  import { getContext, onMount } from "svelte";
   import { formatDate, formatTime, msUntilNextMinute } from "$lib/clock";
-  import { formatLongDate, minuteChanged } from "./clockFormat";
+  import { formatLongDate, formatShortDate, minuteChanged } from "./clockFormat";
   import { statusOpen } from "$lib/ipc/widgets";
+  import { ORIENTATION_CONTEXT, type OrientationContext } from "$lib/dockState";
 
+  const o = getContext<OrientationContext | undefined>(ORIENTATION_CONTEXT);
+  const vertical = $derived(o?.current === "vertical");
   let now = $state(new Date());
 
   onMount(() => {
@@ -42,9 +46,9 @@
   }
 </script>
 
-<button class="clock-group" type="button" title={formatLongDate(now)} aria-label={`${formatTime(now)}, ${formatLongDate(now)}. Open calendar`} onclick={open}>
+<button class="clock-group" class:v={vertical} type="button" title={formatLongDate(now)} aria-label={`${formatTime(now)}, ${formatLongDate(now)}. Open calendar`} onclick={open}>
   <span class="clock">{formatTime(now)}</span>
-  <span class="date">{formatDate(now)}</span>
+  <span class="date">{vertical ? formatShortDate(now) : formatDate(now)}</span>
 </button>
 
 <style>
@@ -79,5 +83,12 @@
     font-size: var(--fs-date-stacked);
     color: var(--text-dim);
     font-variant-numeric: tabular-nums;
+  }
+  /* Vertical: the island's top slot, no longer stretched to the dock height. */
+  .v {
+    align-self: center;
+  }
+  .v .date {
+    width: var(--clock-date-w-vertical);
   }
 </style>

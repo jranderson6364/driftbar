@@ -7,8 +7,7 @@
 //! `--dock-h` + 16, vertical = `--dock-w-vertical` + 16 by the union's height. A horizontal <-> vertical glide grows the
 //! window to the union box ([`box_logical`]) at its start and shrinks it to the destination's box on landing, along the
 //! edges the capsules aren't anchored to ([`resized`]); the page pins its CSS to the anchored edges ([`Pin`]).
-//! Same-orientation glides on one monitor keep their box. **Crossings use the union box too** (a deviation from the
-//! Lead's plan, measured: with the small boxes Windows switched the DPI at p 0.06-0.10, before the content fade).
+//! Same-orientation glides on one monitor keep their box. A monitor change doesn't glide at all (it teleports, below).
 //!
 //! The union box, the largest window ever needed: The visible glass is only the
 //! window region (the RGN_OR union of the capsules' round-rect regions) plus the backdrop clips; everything else is
@@ -17,10 +16,10 @@
 //!   monitor at rest. The horizontal dock may be up to `width − 2 × BOX_PAD` wide (M1's cap was the primary's work
 //!   area minus the margins; it only binds with a very full dock).
 //! - Height: option B's pair (STYLE "Vertical dock": 177 + 8 + 577 = 762) plus `BOX_PAD` above and below.
-//! - **Deviation from "the largest capsule at the largest scale ratio" (T14 task):** that box would be wider than the
-//!   175% monitor for any real dock (≈ 1000 px × 1.75), and at rest the box must stay inside the dock's monitor
-//!   (T13). So during a monitor crossing, before Windows switches the window's DPI, a capsule that outgrows the window
-//!   is clamped to it ([`Shape::clamped_into`]). The content is hidden then; only the glass can show the clamp.
+//! - It is not "the largest capsule at the largest scale ratio" (T14 task): that box would be wider than the 175%
+//!   monitor for any real dock, and at rest the box must stay inside the dock's monitor (T13). Since monitor changes
+//!   teleport (DECISIONS #36), no frame ever carries a capsule across monitors, so the box never has to hold one at
+//!   another monitor's scale. [`Shape::clamped_into`] stays as a safety net only.
 //!
 //! # Placing (pure, tested)
 //! A spot gives an [`Anchor`]: a point plus how the capsules align to it (bottom spots: the capsule's bottom edge
@@ -33,10 +32,12 @@
 //! # Gliding
 //! - Same monitor: the window goes from its box to the next rest box on the same curve as the shape (same size), so
 //!   the window-relative shape is a plain interpolation and a pure translation changes no region at all.
-//! - Across monitors (T12): the box is centred on the shape at the window's current DPI, blended from the start box
-//!   (first 12%) and into the target rest box (last 40%), so the ends don't jump. When Windows switches the window's
-//!   DPI inside `SetWindowPos`, the frame is re-applied at the new scale in the same tick. The page hides the content
-//!   (not the glass) from 12% to 60%, where the switch happens (measured at 19–42%).
+//! - Across monitors (T16, DECISIONS #36): a **teleport**, not a glide. Over the first half ([`TELEPORT_MS`]) the
+//!   shape shrinks to nothing about the main capsule's centre inside the start window; at half-way the window jumps
+//!   once to the destination's rest window (Windows switches its DPI inside that one `SetWindowPos`; the frame is
+//!   re-applied at the new scale in the same tick); over the second half the destination's shape grows out of its
+//!   centre. The page's content fades out and back in around the jump ([`content_opacity`]). With Windows animation
+//!   effects off, the shape stays full size and only the content fades (reduced motion: fade out, then in).
 //! - Frames are paced by `DwmFlush` on a worker thread that lives only while a glide runs (nothing ticks at rest),
 //!   and applied on the main thread (composition objects are thread-affine), never more than one queued. Progress is
 //!   computed when the frame is applied. The region and clips are only touched when the window-relative shape changes.
@@ -61,8 +62,12 @@ pub const PILL_V: (f64, f64) = (28.0, 112.0);
 pub const PAIR_H: f64 = ISLAND.1 + ISLAND_GAP + MAIN_V.1;
 /// Room around the capsules inside the box, logical px.
 pub const BOX_PAD: f64 = 8.0;
-/// Content fade around a monitor crossing (linear progress): out by 0.12, hidden until 0.6, back by 1.0.
-pub const CROSS_FADE: (f64, f64) = (0.12, 0.6);
+/// A monitor change (DECISIONS #36): shrink for half, jump, grow for half; about 200 ms each way. `--t-teleport`.
+pub const TELEPORT_MS: f64 = 400.0;
+/// The content fade during a teleport (linear progress): out by 0.35, hidden until 0.65 (the jump is at 0.5).
+pub const TELEPORT_FADE: (f64, f64) = (0.35, 0.65);
+/// The smallest a capsule gets at the bottom of a teleport (physical px): never an empty region.
+pub const TELEPORT_MIN: f64 = 4.0;
 
 // --- geometry --------------------------------------------------------------------------------------------------------
 
@@ -452,64 +457,36 @@ pub fn same_monitor_frame(from: &Frame, to: &Frame, e: f64) -> Frame {
     Frame { window: win, shape: screen.offset(-win.x, -win.y).round().clamped_into(win.w, win.h) }
 }
 
-/// A monitor-crossing frame at linear progress `p` (eased `e`) with the window at `scale_now` (its DPI right now).
-/// The box is centred on the shape (T12), blended from the start window over the first `CROSS_FADE.0` and into the
-/// target window over the last part (both only while the box has that end's size, i.e. on that side of the DPI
-/// switch), so neither end jumps.
-pub fn crossing_frame(from: &Frame, to: &Frame, p: f64, e: f64, box_l: (f64, f64), scale_now: f64, dest: &Rect) -> Frame {
-    let screen = Shape::lerp(&from.shape.offset(from.window.x, from.window.y), &to.shape.offset(to.window.x, to.window.y), e);
-    let b = screen.bounds();
-    let (bw, bh) = ((box_l.0 * scale_now).round(), (box_l.1 * scale_now).round());
-    let centred = Rect::new(b.cx() - bw / 2.0, b.cy() - bh / 2.0, bw, bh);
-    // Once the content is hidden, the box moves onto the destination monitor as far as it can while still holding the
-    // capsules, so Windows switches its DPI early in the hidden stretch (a box left centred on a capsule near the
-    // monitor boundary could straddle it to the end: measured "DPI change: p=1.00" with the pair).
-    let onto = toward(dest, &b, bw, bh);
-    let mid = if p < CROSS_FADE.0 { centred } else { Rect::lerp(centred, onto, smooth((p - CROSS_FADE.0) / CROSS_SHIFT)) };
-    let same = |w: &Rect| (w.w - bw).abs() < 0.5 && (w.h - bh).abs() < 0.5;
-    let win = if p < CROSS_FADE.0 && same(&from.window) {
-        Rect::lerp(from.window, centred, smooth(p / CROSS_FADE.0))
-    } else if p > CROSS_FADE.1 && same(&to.window) {
-        Rect::lerp(mid, to.window, smooth((p - CROSS_FADE.1) / (1.0 - CROSS_FADE.1)))
+/// `shape` scaled by `k` about its main capsule's centre (the pair shrinks into the main capsule), each capsule at
+/// least [`TELEPORT_MIN`] on each axis, rounded.
+pub fn shrunk(shape: &Shape, k: f64) -> Shape {
+    let (cx, cy) = (shape.main.cx(), shape.main.cy());
+    let s = |r: Rect| {
+        let (w, h) = ((r.w * k).max(TELEPORT_MIN.min(r.w)), (r.h * k).max(TELEPORT_MIN.min(r.h)));
+        Rect::new(cx + (r.cx() - cx) * k - w / 2.0, cy + (r.cy() - cy) * k - h / 2.0, w, h)
+    };
+    Shape { main: s(shape.main), island: shape.island.map(s) }.round()
+}
+
+/// A teleport frame at linear progress `p` (DECISIONS #36): the start window with its shape shrinking to nothing over
+/// the first half, then the destination's rest window with its shape growing out of nothing. `animate` false
+/// (Windows animation effects off): both halves keep the full shape; only the page's content fades.
+pub fn teleport_frame(from: &Frame, to: &Frame, p: f64, animate: bool) -> Frame {
+    if p >= 1.0 {
+        return *to;
+    }
+    if p < 0.5 {
+        let k = if animate { 1.0 - ease(p / 0.5) } else { 1.0 };
+        Frame { window: from.window, shape: shrunk(&from.shape, k) }
     } else {
-        mid
-    };
-    // Whatever the blend, the window holds the capsules (with 2 px of room) wherever it is big enough to.
-    let win = contain(&win, &b).round();
-    Frame { window: win, shape: screen.offset(-win.x, -win.y).round().clamped_into(win.w, win.h) }
+        let k = if animate { ease((p - 0.5) / 0.5) } else { 1.0 };
+        Frame { window: to.window, shape: shrunk(&to.shape, k) }
+    }
 }
 
-/// `win` moved as little as possible so it contains `shape` with 2 px of room, on each axis where it is big enough.
-pub fn contain(win: &Rect, shape: &Rect) -> Rect {
-    let axis = |p: f64, len: f64, s_lo: f64, s_len: f64| {
-        let (lo, hi) = (s_lo + s_len + 2.0 - len, s_lo - 2.0);
-        if lo <= hi { p.clamp(lo, hi) } else { p }
-    };
-    Rect { x: axis(win.x, win.w, shape.x, shape.w), y: axis(win.y, win.h, shape.y, shape.h), ..*win }
-}
-
-/// How long (linear progress) the crossing box takes to move onto the destination monitor, after `CROSS_FADE.0`.
-pub const CROSS_SHIFT: f64 = 0.18;
-
-/// A `w` × `h` box as far inside `monitor` as possible while still containing `shape` (where it can).
-pub fn toward(monitor: &Rect, shape: &Rect, w: f64, h: f64) -> Rect {
-    let axis = |m_lo: f64, m_len: f64, s_lo: f64, s_len: f64, len: f64| {
-        let inside = if len <= m_len { (s_lo + s_len / 2.0 - len / 2.0).clamp(m_lo, m_lo + m_len - len) } else { m_lo + (m_len - len) / 2.0 };
-        // 2 px of room around the capsules, so rounding the window never clips them.
-        let (lo, hi) = (s_lo + s_len + 2.0 - len, s_lo - 2.0);
-        if lo <= hi { inside.clamp(lo, hi) } else { inside }
-    };
-    Rect::new(axis(monitor.x, monitor.w, shape.x, shape.w, w), axis(monitor.y, monitor.h, shape.y, shape.h, h), w, h)
-}
-
-fn smooth(t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// The page's content opacity during a glide at linear progress `p` (crossings only; 1 otherwise).
+/// The page's content opacity during a glide at linear progress `p` (teleports only; 1 otherwise).
 pub fn content_opacity(cross: bool, p: f64) -> f64 {
-    let (a, b) = CROSS_FADE;
+    let (a, b) = TELEPORT_FADE;
     if !cross || p >= 1.0 {
         1.0
     } else if p < a {
@@ -528,8 +505,8 @@ pub type Point = (f64, f64);
 pub fn probe_points(shape: &Shape) -> (Vec<Point>, Option<Point>) {
     let mut inside = Vec::new();
     for c in shape.capsules() {
-        if c.w < 2.0 || c.h < 2.0 {
-            continue;
+        if c.w < 8.0 || c.h < 8.0 {
+            continue; // a teleport's bottom (TELEPORT_MIN): too small for meaningful probes
         }
         let r = c.w.min(c.h) / 2.0;
         inside.push((c.cx().floor(), c.cy().floor()));
@@ -581,9 +558,8 @@ pub enum StartAction {
     Ignore,
     /// The dock is hidden: jump.
     Jump,
-    /// Glide; `cross` when the window is on another monitor or at another DPI than the destination now (a retarget
-    /// back after a DPI switch is a crossing, with the content fade, not a same-monitor glide between boxes of
-    /// different sizes).
+    /// Glide; `cross` when the window is on another monitor or at another DPI than the destination now: then it
+    /// teleports (DECISIONS #36) instead of gliding.
     Glide { cross: bool },
 }
 
@@ -672,7 +648,7 @@ mod win {
     use win32::Win32::Graphics::Dwm::DwmFlush;
     use win32::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetRgnBox, GetWindowRgn, HRGN, PtInRegion, RGN_OR, SetWindowRgn};
     use win32::Win32::UI::HiDpi::GetDpiForWindow;
-    use win32::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
+    use win32::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible, SET_WINDOW_POS_FLAGS, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW};
 
     /// Glides finished so far (the place test waits on it) and readback mismatches seen (place test only).
     static GLIDES_DONE: AtomicUsize = AtomicUsize::new(0);
@@ -713,7 +689,10 @@ mod win {
         id: u64,
         to: Placement,
         from: Frame,
+        /// A monitor change: a teleport (shrink, jump, grow), not a glide.
         cross: bool,
+        /// Windows animation effects on (read at the start): a teleport scales the shape; off, it only fades.
+        animate: bool,
         /// Orientation (or box) change: the window is the union box during the glide, resized at the start and on
         /// landing along the edges the capsules aren't anchored to.
         morph: bool,
@@ -814,6 +793,13 @@ mod win {
             Orientation::Horizontal => 0,
             Orientation::Vertical => 1,
         }
+    }
+
+    /// Windows "Animation effects" (Settings > Accessibility > Visual effects): off means reduced motion.
+    fn animations_on() -> bool {
+        let mut on = win32::core::BOOL(1);
+        let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok();
+        !ok || on.as_bool()
     }
 
     fn hwnd_of(raw: isize) -> HWND {
@@ -1122,10 +1108,8 @@ mod win {
             let scale = e.scale();
             let dest_box = orientation_box(e.box_l, to.orientation, e.dock_h);
             let same_size = |w: &Rect, b: (f64, f64)| (w.w / scale - b.0).abs() < 1.0 && (w.h / scale - b.1).abs() < 1.0;
-            // Crossings use the union box too: with the small orientation boxes the window followed the capsule over
-            // the monitor boundary at p 0.06-0.10, before the content had faded out (T14 place test); the union box
-            // keeps the switch inside the hidden stretch (p 0.28-0.39 measured).
-            let morph = cross || !same_size(&from.window, dest_box);
+            // A teleport jumps straight into the destination's rest window at half-way: no union box.
+            let morph = !cross && !same_size(&from.window, dest_box);
             let mut from = from;
             if morph && !same_size(&from.window, e.box_l) {
                 let (uw, uh) = box_px(e.box_l, scale);
@@ -1138,15 +1122,17 @@ mod win {
             e.next_glide += 1;
             let done = Arc::new(AtomicBool::new(false));
             let label = format!("m{} {} -> m{} {}", from_mon.map_or("?".into(), |i| i.to_string()), e.placement.spot.name(), to_mon, to.spot.name());
+            let ms = if cross { TELEPORT_MS } else { GLIDE_MS };
             let (_, to_anchor, _) = e.rest(&to);
             e.glide = Some(Glide {
                 id: e.next_glide,
                 to: to.clone(),
                 from,
                 cross,
+                animate: animations_on(),
                 morph,
                 box_l: glide_box,
-                ms: GLIDE_MS,
+                ms,
                 start: Instant::now(),
                 last_frame: None,
                 frame_ms: Vec::new(),
@@ -1159,7 +1145,7 @@ mod win {
                 label,
             });
             e.pin = pin_of(&e.anchor);
-            let ev = e.event("start", 0.0, GLIDE_MS, cross, 1.0, to_anchor, &to);
+            let ev = e.event("start", 0.0, ms, cross, 1.0, to_anchor, &to);
             Some((e.next_glide, done, ev))
         })
         .flatten();
@@ -1222,9 +1208,12 @@ mod win {
                 let to = g.to.clone();
                 e.apply_dpi_safe(move |e, _| e.rest(&to).0)
             } else {
-                let (from, to, cross, morph, box_l) = (g.from, g.to.clone(), g.cross, g.morph, g.box_l);
-                e.apply_dpi_safe(move |e, scale| {
+                let (from, to, cross, animate, morph, box_l) = (g.from, g.to.clone(), g.cross, g.animate, g.morph, g.box_l);
+                e.apply_dpi_safe(move |e, _| {
                     let (rest, anchor, to_scale) = e.rest(&to);
+                    if cross {
+                        return teleport_frame(&from, &rest, p, animate);
+                    }
                     // A morph glides between union boxes: the destination's rest box grown the same way it will
                     // shrink back on landing.
                     let target = if morph {
@@ -1233,8 +1222,7 @@ mod win {
                     } else {
                         rest
                     };
-                    let dest = e.monitor_index(&to.monitor).map_or(target.window, |i| e.monitors[i].bounds);
-                    if cross { crossing_frame(&from, &target, p, eased, box_l, scale, &dest) } else { same_monitor_frame(&from, &target, eased) }
+                    same_monitor_frame(&from, &target, eased)
                 })
             };
             g.apply_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -1282,8 +1270,7 @@ mod win {
                 if g.dpi_changes.is_empty() { String::new() } else { format!(" | DPI change: {}", g.dpi_changes.join(", ")) },
                 if g.notes.is_empty() { String::new() } else { format!(" | mismatches: {}", g.notes.join(" / ")) },
                 match (g.cross, g.morph) {
-                    (true, true) => " | crossing, box change",
-                    (true, false) => " | crossing",
+                    (true, _) => " | teleport",
                     (false, true) => " | box change",
                     _ => "",
                 },
@@ -1619,88 +1606,63 @@ mod tests {
     }
 
     #[test]
-    fn a_crossing_starts_and_ends_on_the_rest_frames_and_keeps_the_shape_inside() {
+    fn a_teleport_shrinks_jumps_once_and_grows_inside_its_windows() {
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        // Both directions, with and without an orientation change (m0 bottom middle <-> m1 right-edge pair).
+        let cases = [
+            (rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(1000.0)).0, rest_frame(&m1(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(1000.0)).0),
+            (rest_frame(&m1(), Spot::RightMiddle, OFF, box_l, DOCK_H, &Shapes::pair()).0, rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(760.0)).0),
+            (rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(760.0)).0, rest_frame(&m1(), Spot::RightMiddle, OFF, box_l, DOCK_H, &Shapes::pair()).0),
+        ];
+        for (from, to) in cases {
+            assert_eq!(teleport_frame(&from, &to, 0.0, true), from, "no jump at the start");
+            assert_eq!(teleport_frame(&from, &to, 1.0, true), to, "lands exactly on the rest frame");
+            let mut windows = Vec::new();
+            let mut last_main_w = f64::INFINITY;
+            for i in 0..=40 {
+                let p = i as f64 / 40.0;
+                let f = teleport_frame(&from, &to, p, true);
+                if windows.last() != Some(&f.window) {
+                    windows.push(f.window);
+                }
+                for c in f.shape.capsules() {
+                    assert!(Rect::new(0.0, 0.0, f.window.w, f.window.h).contains(&c), "p {p}: {c:?} outside the window");
+                    assert!(c.w >= TELEPORT_MIN.min(c.w) && c.w > 0.0 && c.h > 0.0, "never an empty region");
+                }
+                if p < 0.5 {
+                    assert!(f.shape.main.w <= last_main_w, "shrinks");
+                    last_main_w = f.shape.main.w;
+                    // It shrinks about the main capsule's centre (within rounding).
+                    assert!((f.shape.main.cx() - from.shape.main.cx()).abs() <= 1.0);
+                }
+            }
+            assert_eq!(windows, vec![from.window, to.window], "one jump, nothing in between");
+            // At its smallest, either side of the jump, it is a few pixels; the content is hidden there.
+            let low = teleport_frame(&from, &to, 0.49, true).shape.main;
+            assert!(low.w <= 0.1 * from.shape.main.w + TELEPORT_MIN && low.h <= 0.1 * from.shape.main.h + TELEPORT_MIN, "{low:?}");
+            assert_eq!(content_opacity(true, 0.49), 0.0);
+            assert_eq!(content_opacity(true, 0.51), 0.0);
+        }
+    }
+
+    #[test]
+    fn reduced_motion_teleports_by_fading_only() {
         let box_l = box_logical(&[m0(), m1()], OFF);
         let from = rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(1000.0)).0;
         let to = rest_frame(&m1(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(1000.0)).0;
-        let box_l = orientation_box(box_l, Orientation::Horizontal, DOCK_H);
-        assert_eq!(crossing_frame(&from, &to, 0.0, 0.0, box_l, 1.0, &m1().bounds), from, "no jump at the start");
-        assert_eq!(crossing_frame(&from, &to, 1.0, 1.0, box_l, 1.75, &m1().bounds), to, "no jump at the end (after the DPI switch)");
-        for i in 0..=40 {
-            let p = i as f64 / 40.0;
-            // The DPI switch, measured at p = 0.19 for m0 -> m1 (T12).
-            let scale = if p < 0.19 { 1.0 } else { 1.75 };
-            let f = crossing_frame(&from, &to, p, ease(p), box_l, scale, &m1().bounds);
-            assert_eq!((f.window.w, f.window.h), ((box_l.0 * scale).round(), (box_l.1 * scale).round()), "the box keeps its logical size");
-            for c in f.shape.capsules() {
-                assert!(Rect::new(0.0, 0.0, f.window.w, f.window.h).contains(&c), "p {p}: {c:?} outside the window");
-            }
-        }
-        // And back, switching at p = 0.39.
-        for i in 0..=40 {
-            let p = i as f64 / 40.0;
-            let scale = if p < 0.39 { 1.75 } else { 1.0 };
-            let f = crossing_frame(&to, &from, p, ease(p), box_l, scale, &m0().bounds);
-            assert!(Rect::new(0.0, 0.0, f.window.w, f.window.h).contains(&f.shape.main));
-        }
-    }
-
-
-    /// Simulates Windows: the window takes the DPI of the monitor it overlaps most, re-applied in the same tick.
-    fn simulate_crossing(from: &Frame, to: &Frame, box_l: (f64, f64), dest: &Monitor) -> (Option<f64>, Vec<(f64, Frame)>) {
-        let ms = [m0(), m1()];
-        let mut scale = ms[monitor_of(&from.window, &ms).unwrap()].scale;
-        let (mut switched, mut frames) = (None, Vec::new());
-        for i in 0..=60 {
-            let p = i as f64 / 60.0;
-            let mut f = crossing_frame(from, to, p, ease(p), box_l, scale, &dest.bounds);
-            let now = ms[monitor_of(&f.window, &ms).unwrap()].scale;
-            if now != scale {
-                switched.get_or_insert(p);
-                scale = now;
-                f = crossing_frame(from, to, p, ease(p), box_l, scale, &dest.bounds);
-            }
-            frames.push((p, f));
-        }
-        (switched, frames)
+        assert_eq!(teleport_frame(&from, &to, 0.3, false), from);
+        assert_eq!(teleport_frame(&from, &to, 0.7, false), to);
     }
 
     #[test]
-    fn a_crossing_switches_dpi_inside_the_hidden_stretch_and_lands_unsqueezed() {
-        let box_l = box_logical(&[m0(), m1()], OFF);
-        let (uw0, uh0) = box_px(box_l, 1.0);
-        let (uw1, uh1) = box_px(box_l, 1.75);
-        // m0 bottom middle -> m1 right-edge pair (a crossing with a box change): the T14 run measured p=1.00 before.
-        let (fa, aa) = rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(760.0));
-        let (fb, ab) = rest_frame(&m1(), Spot::RightMiddle, OFF, box_l, DOCK_H, &Shapes::pair());
-        let (ua, ub) = (resized(&fa, &aa, uw0, uh0), resized(&fb, &ab, uw1, uh1));
-        let (switched, frames) = simulate_crossing(&ua, &ub, box_l, &m1());
-        let p = switched.expect("the DPI switches");
-        assert!((CROSS_FADE.0..CROSS_FADE.1).contains(&p), "switch at {p}, inside the hidden stretch");
-        for (p, f) in frames.iter().filter(|(p, _)| *p >= CROSS_FADE.1) {
-            let ideal = Shape::lerp(&ua.shape.offset(ua.window.x, ua.window.y), &ub.shape.offset(ub.window.x, ub.window.y), ease(*p)).offset(-f.window.x, -f.window.y).round();
-            assert_eq!(f.shape, ideal, "p {p}: visible again, so never squeezed");
-        }
-        assert_eq!(frames.last().unwrap().1, ub);
-        // And the plain horizontal crossing both ways.
-        let hb = orientation_box(box_l, Orientation::Horizontal, DOCK_H);
-        let (h0, _) = rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(760.0));
-        let (h1, _) = rest_frame(&m1(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(760.0));
-        for (a, b, dest) in [(&h0, &h1, m1()), (&h1, &h0, m0())] {
-            let (switched, _) = simulate_crossing(a, b, hb, &dest);
-            assert!(switched.is_some_and(|p| (CROSS_FADE.0..CROSS_FADE.1).contains(&p)), "{switched:?}");
-        }
-    }
-
-    #[test]
-    fn the_content_hides_around_the_dpi_switch_on_crossings_only() {
+    fn the_content_fades_out_and_back_in_around_the_jump_on_teleports_only() {
         assert_eq!(content_opacity(false, 0.3), 1.0);
         assert_eq!(content_opacity(true, 0.0), 1.0);
-        assert!((content_opacity(true, 0.06) - 0.5).abs() < 1e-9);
-        for p in [0.12, 0.19, 0.3, 0.42, 0.59] {
-            assert_eq!(content_opacity(true, p), 0.0, "hidden at {p} (the switch is at 0.19-0.42)");
+        assert!((content_opacity(true, 0.175) - 0.5).abs() < 1e-9);
+        for p in [0.35, 0.45, 0.5, 0.55, 0.64] {
+            assert_eq!(content_opacity(true, p), 0.0, "hidden at {p} (the jump is at 0.5)");
         }
-        assert!((content_opacity(true, 0.8) - 0.5).abs() < 1e-9);
+        assert!((content_opacity(true, 0.825) - 0.5).abs() < 1e-9);
         assert_eq!(content_opacity(true, 1.0), 1.0);
     }
 
@@ -1796,7 +1758,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retarget_back_after_the_dpi_switch_is_a_crossing() {
+    fn a_retarget_back_after_the_dpi_switch_is_a_teleport() {
         use crate::dock_state::Placement;
         let m0 = Placement::new("m0", Spot::BottomMiddle);
         let m1 = Placement::new("m1", Spot::BottomMiddle);

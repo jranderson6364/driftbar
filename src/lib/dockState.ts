@@ -271,7 +271,59 @@ export function sameShapes(a: DockShapes, b: DockShapes): boolean {
  *  (T16: `getContext<OrientationContext>(ORIENTATION_CONTEXT).current`). A context, not a prop, so the slots need no
  *  prop until T16 adds their vertical layouts. */
 export const ORIENTATION_CONTEXT = "driftbar:orientation";
-export type OrientationContext = { readonly current: Orientation };
+/** `edge`: the screen edge a vertical dock sits on (T16: run dots, tooltips and menus go on the other, inner side);
+ *  null when horizontal. */
+export type OrientationContext = { readonly current: Orientation; readonly edge?: Edge | null };
+
+// --- M2 (T16): the vertical layout ------------------------------------------------------------------------------------
+
+export type Edge = "left" | "right";
+
+/** The screen edge of a side spot (`left-middle`, `right-middle`); null for the six horizontal spots. */
+export function edgeOf(spot: string): Edge | null {
+  return spot === "left-middle" ? "left" : spot === "right-middle" ? "right" : null;
+}
+
+/** How much of each orientation's contents shows (both 0..1). One is 1 at rest; they blend only during a horizontal
+ *  <-> vertical glide. */
+export type OrientationMix = { horizontal: number; vertical: number };
+export const restMix = (o: Orientation): OrientationMix => (o === "vertical" ? { horizontal: 0, vertical: 1 } : { horizontal: 1, vertical: 0 });
+
+/** The split and merge crossfade (T16, SPEC-M2 #6): while the backend morphs the capsules toward `to`, the outgoing
+ *  orientation's contents fade out and the incoming fade in on the glide's progress `p`, with the expand's crossfade
+ *  fractions (`contentAt`'s rule, so the capsule is never blank). Starts from `from` (what was showing when the glide
+ *  began), so a retarget back mid-glide continues without a jump. */
+export function mixAt(to: Orientation, from: OrientationMix, p: number, xf: Crossfade): OrientationMix {
+  const o = contentAt(to === "vertical" ? "full" : "pill", { dock: from.vertical, pill: from.horizontal }, p, xf);
+  return { horizontal: o.pill, vertical: o.dock };
+}
+
+/** The orientation mix during a teleport (DECISIONS #36): the start's contents until the jump at half-way, the
+ *  destination's after it. The content is hidden around the jump (`contentOpacity`), so the swap never shows. */
+export function teleportMix(to: Orientation, from: OrientationMix, p: number): OrientationMix {
+  return p < 0.5 ? from : restMix(to);
+}
+
+/** The per-monitor dock scale (DECISIONS #37): `hidpi` on a monitor at `fromDpr` scaling or more, else 1. The page
+ *  reads the dock window's devicePixelRatio, which is its monitor's scaling. */
+export function dockScaleFor(dpr: number, hidpi: number, fromDpr: number): number {
+  return hidpi > 0 && fromDpr > 0 && dpr >= fromDpr - 1e-6 ? hidpi : 1;
+}
+
+/** The tallest the main capsule may be so option B's pair fits the window box (T14: the pair is at most
+ *  `boxHeight` - 16; taller is clamped by the backend, which would cut the column off). The page caps the column at
+ *  this, and the apps list scrolls inside it. */
+export function columnMax(boxHeight: number, islandH: number, gap: number): number {
+  return Math.max(0, boxHeight - 16 - islandH - gap);
+}
+
+/** The vertical shapes (option B) from the measured column heights: the pair when full; the main capsule alone as the
+ *  pill, with a zero-height island of the pill's width and no gap, so the expand grows the island out of the main
+ *  capsule's top edge and opens the gap as it moves up (`lerpShapes`; an island under 1 px is none). */
+export function verticalShapes(mode: Mode, m: { width: number; pillWidth: number; mainH: number; islandH: number; pillH: number; gap: number }): DockShapes {
+  if (mode === "full") return { main: { w: m.width, h: m.mainH }, island: { w: m.width, h: m.islandH }, gap: m.gap };
+  return { main: { w: m.pillWidth, h: m.pillH }, island: { w: m.pillWidth, h: 0 }, gap: 0 };
+}
 
 /** Latest-wins filter for `dock-placement` events (their `seq` grows with every event). */
 export class SeqGate {

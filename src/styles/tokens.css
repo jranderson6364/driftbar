@@ -45,12 +45,13 @@
   /* Shape and spacing (8 px grid) */
   --dock-h: 56px;
   --dock-r: 28px;
-  --dock-pad: 8px 12px;
+  /* DECISIONS #37: a little denser everywhere (was 8px 12px, gaps 14 and 8); the 40 px hit areas are unchanged. */
+  --dock-pad: 8px 10px;
   --dock-offset: 12px;
-  --group-gap: 14px;
+  --group-gap: 12px;
   --icon: 32px;
   --icon-hit: 40px;
-  --icon-gap: 8px;
+  --icon-gap: 6px;
   --run-dot: 4px; /* running-app dot under an icon (STYLE "Running indicator") */
   --run-gap: 4px;
   --run-bar-w: 12px; /* foreground app: a bar instead of a dot */
@@ -59,9 +60,30 @@
   --btn-search: 32px;
   --art: 32px;
   --art-r: 8px;
-  --np-text-w: 160px;
+  --np-text-w: 160px; /* unused since the compact now playing (DECISIONS #38) */
+  /* Compact now playing (DECISIONS #38): a fixed slot, --np-slot along the dock by --art across it; at rest the art,
+     on hover previous (--np-skip) / play-pause (--art) / next (--np-skip). The playing badge sits on the art's corner. */
+  --np-slot: 64px;
+  --np-skip: 16px;
+  --np-badge: 14px;
+  --np-badge-out: 3px;
   --pill-h: 28px;
   --pill-pad: 4px 12px;
+  /* Vertical dock, option B "Split" (STYLE "Vertical dock", DECISIONS #34; values from the T11 board). The info island
+     and the main capsule are both --dock-w-vertical wide, --island-gap apart. --dock-pad-vertical is --dock-pad turned
+     90° (8 px each side leaves exactly the 40 px hit area). The vertical date is "Nov 17" (the weekday moves to the
+     tooltip); 6ch is the longest, "Sep 30" (overflow stays centred, never resizes the column). */
+  --dock-w-vertical: 56px;
+  --dock-pad-vertical: 10px 8px; /* DECISIONS #37: was 12px 8px; 8 px sides keep the 40 px hit area */
+  --pill-w-vertical: 28px;
+  --pill-pad-vertical: 12px 0;
+  --clock-date-w-vertical: 6ch;
+  --island-gap: 8px;
+  /* Tooltip glass (the board's tip, 8 px off the dock's inner side). Native tooltips stand in until the backend has a
+     tooltip window (T16 handoff, requests). */
+  --tip-r: 12px;
+  --tip-gap: 8px;
+  --tip-pad: 8px 12px;
   --panel-r: 20px;
   --panel-w: 560px;
   --row-h: 40px;
@@ -82,6 +104,17 @@
   --t-collapse-delay: 300ms; /* DECISIONS #29 */
   --t-hover: 120ms;
   --hover-scale: 1.08;
+  /* The glide between spots (SPEC-M2 #6, DECISIONS #34: ≤ 400 ms). Must equal glide.rs GLIDE_MS (the backend can't
+     read CSS); tokens.test.ts checks the two agree. The page also crossfades the horizontal and vertical contents on
+     the glide's progress. */
+  --t-glide: 350ms;
+  /* A monitor change teleports (DECISIONS #36): shrink, jump, grow, half each. Must equal glide.rs TELEPORT_MS. */
+  --t-teleport: 400ms;
+  /* Per-monitor dock scale (DECISIONS #37): on a monitor whose scaling (devicePixelRatio) is at least
+     --dock-scale-dpr, the whole dock (contents and every size reported to the backend) is drawn at --dock-scale-hidpi;
+     elsewhere at 1. Jason's monitors: m0 1080p at 100% -> 1.0, m1 2880x1800 at 175% -> 0.8. Tune by eye. */
+  --dock-scale-hidpi: 0.8;
+  --dock-scale-dpr: 1.5;
 }
 
 @media (prefers-color-scheme: dark) {

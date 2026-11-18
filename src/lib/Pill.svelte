@@ -1,11 +1,17 @@
 <script lang="ts">
   // Pill contents (SPEC #2, STYLE "Pill"): the clock, plus a 3-bar "playing" glyph while media plays
   // (T05 request). The attention dot comes with notifications in milestone 3.
-  import { onMount } from "svelte";
+  // T16: the vertical pill (STYLE "Vertical dock"): --pill-w-vertical wide, the hour over the minutes, the bars below.
+  import { getContext, onMount } from "svelte";
   import { formatTime } from "$lib/clock";
+  import { splitTime } from "$lib/dock/clockFormat";
   import { mediaGet, onMediaChanged } from "$lib/ipc/widgets";
+  import { ORIENTATION_CONTEXT, type OrientationContext } from "$lib/dockState";
 
   let { now }: { now: Date } = $props();
+  const o = getContext<OrientationContext | undefined>(ORIENTATION_CONTEXT);
+  const vertical = $derived(o?.current === "vertical");
+  const parts = $derived(splitTime(formatTime(now)));
   let playing = $state(false);
 
   onMount(() => {
@@ -25,8 +31,12 @@
   });
 </script>
 
-<div class="pill">
-  <span class="clock">{formatTime(now)}</span>
+<div class="pill" class:v={vertical}>
+  {#if vertical}
+    <span class="clock digits" aria-label={formatTime(now)}><span>{parts.hour}</span><span>{parts.minutes}</span></span>
+  {:else}
+    <span class="clock">{formatTime(now)}</span>
+  {/if}
   {#if playing}
     <span class="bars" aria-label="Playing"><i></i><i></i><i></i></span>
   {/if}
@@ -63,4 +73,16 @@
   .bars i:nth-child(1) { height: 40%; }
   .bars i:nth-child(2) { height: 100%; }
   .bars i:nth-child(3) { height: 65%; }
+  .v {
+    flex-direction: column;
+    width: var(--pill-w-vertical);
+    height: auto;
+    padding: var(--pill-pad-vertical);
+  }
+  .digits {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    line-height: var(--lh-stacked);
+  }
 </style>
