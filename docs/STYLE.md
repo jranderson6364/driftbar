@@ -44,6 +44,15 @@ Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) ar
 - **Pill:** height 28 px, fully round, padding 4 px 12 px. Contents: clock · a 3-bar "playing" glyph when media plays · an 8 px dot when something needs attention.
 - **Search panel:** same glass, radius 20 px, width 560 px, opens 12 px above the dock; result rows 40 px tall.
 
+## Vertical dock (milestone 2, option B "Split", DECISIONS #34)
+Picked 2026-11-17 from `docs/style/vertical-board.html` (branch `claude/feat-t11-8b3888`, screenshots in `docs/style/vertical/`). On the left and right middle spots the dock is **two capsules, 8 px apart** (`--island-gap`), both `--dock-w-vertical` 56 px wide:
+- **Info island (top):** the stacked clock (time over "Nov 17"; `--clock-date-w-vertical` 6ch, the weekday moves to the tooltip), then Wi-Fi, volume, battery % stacked.
+- **Main capsule (below):** the six pins, a divider, open apps, album art with play/pause (title and artist in a tooltip), search.
+- Padding `--dock-pad-vertical` 12 px 8 px. The screen-side edge stays at `--dock-offset`; the pair is centred vertically in the work area.
+- Run dots on the inner side, centred on the icon; the foreground bar becomes 4 × 12 px. Tooltips open on the inner side (`--tip-gap` 8 px, `--tip-r` 12 px, `--tip-pad` 8 px 12 px, same glass).
+- **Vertical pill:** the main capsule only, `--pill-w-vertical` 28 px wide (hour over minutes, playing bars below). On expand, the info island grows out of it and moves up; on the bottom-to-side morph, the bottom dock splits in two the same way.
+- **Doesn't fit** (the pair, about 762 px, is taller than the work area minus 2 × `--dock-offset`): the side spots are skipped on that monitor.
+
 ## Motion and sound
 - **Expand (pill → dock):** 240 ms, `--ease-morph` `cubic-bezier(.3,.7,.4,1)`, width and height together from the pill's centre, moving from the first frame. The pill and dock contents **crossfade** (outgoing over the first 55%, incoming from 10% to 65%), so the capsule is never blank. Both stay centred in the capsule, so the pill's clock rides up as it grows (T09, DECISIONS #31).
 - **Collapse:** starts 300 ms (DECISIONS #29) after the pointer leaves, takes 200 ms on the same curve.
@@ -54,7 +63,7 @@ Picked 2026-11-16 from `docs/style/variations.html`. D (Islands) and E (Slab) ar
 ## Never
 - Flicker, a blank frame or a white flash on reveal, expand or theme change (the "jank" complaint, measured on a 60 fps recording).
 - Layout shift when content changes: fixed widths for text slots, tabular numbers.
-- Animations longer than 250 ms (the pill → dock expand is the one at 240 ms, DECISIONS #31), bounces, springs or overshoot.
+- Animations longer than 250 ms (exceptions: the pill → dock expand at 240 ms, DECISIONS #31, and the glide between spots, `--t-glide` ≤ 400 ms, DECISIONS #34), bounces, springs or overshoot.
 - Emoji as icons, or generic gradient blobs as decoration.
 - Heavy or stacked shadows. One soft shadow only.
 - Text below 11 px, or text that fails the legibility guard.

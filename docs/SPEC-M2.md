@@ -42,7 +42,7 @@ All UI follows `docs/STYLE.md`. The vertical layout gets a style board (a mockup
 On Jason's PC, in this order:
 1. **Borderless capture cost:** capture one monitor, shrink it to a thumbnail and score the 8 spots. Measure the time and memory per evaluation, and confirm no yellow border or prompt appears. If a border can't be avoided, stop and decide with Jason: window positions only, or accept the border.
 2. **Glide with the backdrop:** move the clipped backdrop dock between two spots, and once across monitors, in ≤ 400 ms with no flicker, with `--disable-gpu`.
-3. **The vertical capsule** with the backdrop clip.
+3. **The vertical dock** with the backdrop clip: option B is two capsules (DECISIONS #34), so the window region and backdrop clip must be a two-part shape. T12 proved one vertical capsule only.
 
 If 1 fails, or 2 can't avoid flicker, revisit before Waves.
 
