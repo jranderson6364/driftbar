@@ -15,6 +15,13 @@ Only the Lead edits this file. Updated: 2026-11-17
 | H Harden (review, regressions) | | |
 | R Ship + retro | | |
 
+## Milestone 2 (moving dock, docs/SPEC-M2.md)
+| Phase | Gate met | Date |
+|---|---|---|
+| S Spec | Yes, approved by Jason | 2026-11-17 |
+| K Style board (vertical dock) | | |
+| V Slice (borderless capture, glide, vertical capsule) | | |
+
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
 |---|---|---|---|---|---|

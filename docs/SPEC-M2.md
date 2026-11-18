@@ -1,6 +1,6 @@
 # Spec: milestone 2, "The dock moves to where I am"
 
-**Status:** draft for Jason's approval (2026-11-17). Order per DECISIONS #31–#32: this milestone comes after M1 and T09. Glance widgets (calendar, tasks, AI usage) move to M3, and notifications to M4.
+**Status:** approved by Jason (2026-11-17). Order per DECISIONS #31–#32: this milestone comes after M1 and T09. Glance widgets (calendar, tasks, AI usage) move to M3, and notifications to M4.
 
 Goal: one dock that goes to the monitor you're using and to the freest spot on it, gliding between spots. You can always drag it where you want and it stays there.
 
