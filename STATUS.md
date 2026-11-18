@@ -34,6 +34,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T07 Harden (wave 4) | background builder (done) | merged to main as 3522e86 (squash of 9f4a186) | tasks/T07-harden.md | **merged** 2026-11-17 | Reviewed; 64 + 168 tests. Not verified: takeover-on recovery |
 | T08 Takeover feedback (wave 4) | `t08-feedback` (done) | squash of claude/feat-t08-5620f9 (633e0e9) | tasks/T08-takeover-feedback.md | **merged** 2026-11-17 | Reviewed (restore-vs-tick race and per-kind re-hide budget fixed); 68 + 183 tests. Not verified: takeover-on on both monitors, tint and rim by eye, light theme |
 | T09 Polish (wave 5) | starting | own worktree | tasks/T09-polish.md | **in progress** | Softer expand, stacked clock (DECISIONS #31) |
+| T10 Capture spike (M2 slice step 1) | starting | own worktree | tasks/T10-capture-spike.md | **in progress** | Borderless capture, cost per evaluation, busy score |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
