@@ -38,6 +38,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T11 Vertical style board (M2 K) | `t11-board` (done) | branch claude/feat-t11-8b3888 (bedfc9d), not merged | tasks/T11-vertical-board.md | **done** | Jason picked B; written into STYLE.md |
 | T12 Glide spike (M2 slice steps 2–3) | `t12-glide` (done) | branch claude/feat-t12-0986d8 (9b891d3), not merged | tasks/T12-glide-spike.md | **done** | (a) SetWindowPos: 120 Hz, 0 frames > 25 ms, 105–117 MB. **Jason watched: smooth, including the monitor crossing** (plain move, no fade needed). Open: B's two-part clip |
 | T13 Split clip (M2 slice step 3) | `t12-glide` (done) | claude/feat-t12-0986d8 (e1d5b9e), not merged | tasks/T13-split-clip.md | **done** | Two backdrop sprites + union region: 0 mismatches, ≤ 14.5 ms frames, 104–120 MB. **Jason: looks right** (gap sharp, ends round, split clean) |
+| T14 Foundation (M2 wave 1) | starting | own worktree | tasks/T14-foundation.md | **in progress** | Placement state, monitor model, glide, two-capsule shape, seams for T15/T16 |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |

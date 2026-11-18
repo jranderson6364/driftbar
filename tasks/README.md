@@ -34,3 +34,15 @@ Milestone 1 = SPEC.md "I can hide the taskbar". T01 (vertical slice) is merged. 
 - **Before wave 2:** STYLE.md / tokens.css legibility fix for CSS glass (a stronger no-blur tint, dark and light), and drop `--shadow` (the clipped window cuts it off). Check it with Jason over a white page.
 - **After wave 2:** a small integration commit for the `lib.rs` requests in the handoffs (the dock menu's autostart toggle, wiring the quit-restore log, any missing registrations), then the integrated device test with Jason, with the takeover on.
 - **After wave 3:** the same, then gate W and the Harden phase (fresh review, the 60 fps recording).
+
+# Milestone 2 waves: the moving dock (`docs/SPEC-M2.md`, approved 2026-11-17)
+Slice done: T10 (capture, DECISIONS #33), T12 (glide, #34), T13 (two-capsule clip, #35). The spike code is on `claude/feat-t12-0986d8` (unmerged, reference only).
+
+| Task | Wave | SPEC-M2 | Owns (summary; exact list in the task file) | Needs |
+|---|---|---|---|---|
+| T14 Foundation | 1 | #1 (monitor model, re-layout), #6 (glide), #4 (two-capsule clip) | `lib.rs`, `Cargo.toml`/lock, new `glide.rs`, `backdrop.rs`, `dock_state.rs`, `windows.rs`, `config.rs`, `src/lib/ipc/*`, `+page.svelte`, new stub `placement.rs` | slice |
+| T15 Placement | 2 | #1 (follow the mouse), #2, #3, #5 | `placement.rs`, `capture.rs`, `src/lib/ipc/placement.ts` (+ tests) | T14 |
+| T16 Vertical layout | 2 | #4, #6 (split and merge) | `src/lib/dock/*`, `src/routes/+page.svelte`, `tokens.css` (+ tests) | T14 |
+| T17 Drag and menu | 3 | #7, reduced motion for #6 | per task file | T15, T16 |
+
+Same builder rules as milestone 1 (above). Then one takeover-on device test with Jason on both monitors (gate W), then Harden.
