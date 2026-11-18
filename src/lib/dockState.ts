@@ -159,7 +159,48 @@ export function lerpShape(from: Shape, to: Shape, e: number): Shape {
   return { width: from.width + (to.width - from.width) * e, height: from.height + (to.height - from.height) * e };
 }
 
-/** Opacity of the incoming content: 0 until the last `fadeMs` of the animation, then linear to 1. */
-export function fadeIn(elapsedMs: number, durationMs: number, fadeMs: number): number {
-  return Math.min(1, Math.max(0, (elapsedMs - (durationMs - fadeMs)) / fadeMs));
+/** Crossfade between the outgoing and incoming contents (T09), as fractions of the transition's progress. The outgoing
+ *  layer fades 1 -> 0 over [0, outEnd] and the incoming 0 -> 1 over [inStart, inEnd], both linear and overlapping, so
+ *  the capsule is never blank (no empty-glass middle, then a pop). Values come from the tokens. */
+export type Crossfade = { outEnd: number; inStart: number; inEnd: number };
+export type Opacities = { dock: number; pill: number };
+
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+/** The outgoing and incoming weights at progress `p` in [0, 1]. */
+export function crossfade(p: number, xf: Crossfade): { out: number; in: number } {
+  return {
+    out: xf.outEnd > 0 ? 1 - clamp01(p / xf.outEnd) : p > 0 ? 0 : 1,
+    in: xf.inEnd > xf.inStart ? clamp01((p - xf.inStart) / (xf.inEnd - xf.inStart)) : p >= xf.inEnd ? 1 : 0,
+  };
+}
+
+/** Both layers' opacities for a transition to `mode` at progress `p`, starting from `from` (whatever was on screen
+ *  when it began). A transition that reverses one already running therefore continues from where it was: no jump. */
+export function contentAt(mode: Mode, from: Opacities, p: number, xf: Crossfade): Opacities {
+  const w = crossfade(p, xf);
+  const incomingFrom = mode === "full" ? from.dock : from.pill;
+  const outgoingFrom = mode === "full" ? from.pill : from.dock;
+  const incoming = incomingFrom + (1 - incomingFrom) * w.in;
+  const outgoing = outgoingFrom * w.out;
+  return mode === "full" ? { dock: incoming, pill: outgoing } : { dock: outgoing, pill: incoming };
+}
+
+/** Elapsed time for a transition, from rAF timestamps. The first frame counts as one frame already elapsed, so the
+ *  shape moves on the very first painted frame (a rAF timestamp can be at or before the moment the transition began). */
+export function transitionClock(frameMs: number): (t: number) => number {
+  let start: number | null = null;
+  return (t) => {
+    if (start === null) start = t - frameMs;
+    return t - start;
+  };
+}
+
+export type Timing = { expandMs: number; collapseMs: number; reducedFadeMs: number };
+
+/** How a transition runs. With reduced motion (Windows "Animation effects" off) the shape snaps on the first frame and
+ *  only the contents crossfade (STYLE "Motion": opacity only). */
+export function transitionPlan(mode: Mode, reducedMotion: boolean, t: Timing): { durationMs: number; animateShape: boolean } {
+  if (reducedMotion) return { durationMs: t.reducedFadeMs, animateShape: false };
+  return { durationMs: mode === "full" ? t.expandMs : t.collapseMs, animateShape: true };
 }

@@ -34,6 +34,13 @@
   --fs-clock: 15px;
   --fs-label: 13px;
   --fs-small: 11.5px;
+  /* The dock clock, time stacked over the date (T09). The slot widths are fixed so the dock never changes width: `ch`
+     is one tabular digit at each line's own size; the longest en-US strings are 5 and 10 characters ("10:00", "Wed Nov 30"); the date slot keeps 2ch spare for wide capitals (W, M, N), since 11ch measured as an exact fit. */
+  --fs-clock-stacked: 14px;
+  --fs-date-stacked: 11px;
+  --lh-stacked: 1.15;
+  --clock-time-w: 5ch;
+  --clock-date-w: 12ch;
 
   /* Shape and spacing (8 px grid) */
   --dock-h: 56px;
@@ -60,9 +67,18 @@
   --row-h: 40px;
 
   /* Motion */
-  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --t-expand: 150ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1); /* hovers */
+  /* Pill <-> dock (T09, DECISIONS #31): a gentle ease-out that moves on the first frame and slows evenly (largest
+     step about 135 px per frame for a full expand, 362 px with --ease at 150 ms). No overshoot. */
+  --ease-morph: cubic-bezier(0.3, 0.7, 0.4, 1);
+  --t-expand: 240ms;
   --t-collapse: 200ms;
+  /* Crossfade of the pill and dock contents, as fractions of the transition: the outgoing fades out over [0, out-end],
+     the incoming fades in over [in-start, in-end]. They overlap, so the capsule is never blank. */
+  --xfade-out-end: 0.55;
+  --xfade-in-start: 0.1;
+  --xfade-in-end: 0.65;
+  --t-fade-reduced: 120ms; /* reduced motion: the shape snaps and only the contents crossfade */
   --t-collapse-delay: 300ms; /* DECISIONS #29 */
   --t-hover: 120ms;
   --hover-scale: 1.08;

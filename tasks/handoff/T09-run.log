@@ -1,0 +1,27 @@
+﻿taskbar before: auto-hide=True; explorer processes=1
+started pid 39856 (DRIFTBAR_NO_TAKEOVER=1, this process only)
+screenshot: dock (full) -> T09-dock.png
+screenshot: with maximized Notepad in front -> T09-pill.png
+notepad pid 5596 alive: False
+screenshot: after closing Notepad -> T09-dock-after.png
+after ~190 s (180 s idle): 8 processes, private working set 96.0 MB, CPU 0.009% over the last 60 s
+taskbar while running: auto-hide=True; explorer processes=1
+stopped pid 39856; driftbar still running: False
+taskbar after quit: auto-hide=True; explorer processes=1
+--- new debug.log lines ---
+2026-11-17 16:44:12.239 launch v0.1.0
+2026-11-17 16:44:12.239 DRIFTBAR_NO_TAKEOVER=1: taskbar takeover skipped (no crash-recovery restore either; the taskbar is untouched)
+2026-11-17 16:44:12.240 glass: Backdrop (EnableTransparency on=true, ColorPrevalence on=false, DRIFTBAR_GLASS=None)
+2026-11-17 16:44:12.246 backdrop attached
+2026-11-17 16:44:12.247 autostart: registered=Ok(false) config autostart=None (read only)
+2026-11-17 16:44:12.254 hotkey: registered Alt+Space (is_registered=true)
+2026-11-17 16:44:12.318 search: Windows Search index ready in 63 ms (warm-up ok=true)
+2026-11-17 16:44:12.327 status: Wi-Fi signal source: current_connection=Ok("ok") rssi=Err(0)
+2026-11-17 16:44:12.328 status: first read Status { wifi: Some(Wifi { connected: true, signal: 81 }), volume: Some(Volume { level: 0.7606268, muted: false }), battery: Some(Battery { percent: 85, charging: false }) }
+2026-11-17 16:44:12.386 window ready: dock (data-glass=native, collapse-delay=300ms, expand=240ms, collapse=200ms, ease=cubic-bezier(.3, .7, .4, 1), reduced-motion=false)
+2026-11-17 16:44:12.416 startup: dock ready 175 ms after launch (deadline 5 s); takeover kept
+2026-11-17 16:44:12.416 dock shown
+2026-11-17 16:44:12.419 window ready: search
+2026-11-17 16:44:12.420 media: first read: a session
+2026-11-17 16:44:13.564 apps: index built: 225 apps in 1314 ms
+2026-11-17 16:44:16.311 window_list: emit 7 apps [Chrome x1, Claude x1, MiKTeX Setup Wizard x1, Discord x1, Spotify x1, Codex x1, Notepad x1] front=Chrome

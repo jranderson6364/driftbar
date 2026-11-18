@@ -14,11 +14,11 @@
   import Status from "$lib/dock/Status.svelte";
   import SearchButton from "$lib/dock/SearchButton.svelte";
   import { msUntilNextMinute } from "$lib/clock";
-  import { DockController, fadeIn, lerpShape, ModeSync, parseEase, parseMs, parsePx, type Mode, type Shape } from "$lib/dockState";
+  import { contentAt, DockController, lerpShape, ModeSync, parseEase, parseMs, parsePx, transitionClock, transitionPlan, type Crossfade, type Mode, type Opacities, type Shape } from "$lib/dockState";
   import { dockHide, dockReady, dockStartup, getDockMode, getGlass, glassAttr, layoutDock, onDockMode, setDockShape, showDockMenu, windowReady, type BackendMode } from "$lib/ipc";
 
-  // Last part of an expand/collapse during which the incoming contents fade in (STYLE "Motion").
-  const CONTENT_FADE_MS = 80;
+  // One 60 Hz frame: the first frame of a transition counts as this much elapsed, so it moves at once (T09).
+  const FRAME_MS = 1000 / 60;
 
   let now = $state(new Date());
   let surface: HTMLDivElement;
@@ -28,9 +28,11 @@
   onMount(() => {
     const css = getComputedStyle(document.documentElement);
     const tok = (name: string) => css.getPropertyValue(name).trim();
-    const ease = parseEase(tok("--ease"));
-    const tExpand = parseMs(tok("--t-expand"));
-    const tCollapse = parseMs(tok("--t-collapse"));
+    const ease = parseEase(tok("--ease-morph"));
+    const timing = { expandMs: parseMs(tok("--t-expand")), collapseMs: parseMs(tok("--t-collapse")), reducedFadeMs: parseMs(tok("--t-fade-reduced")) };
+    const xf: Crossfade = { outEnd: parseFloat(tok("--xfade-out-end")), inStart: parseFloat(tok("--xfade-in-start")), inEnd: parseFloat(tok("--xfade-in-end")) };
+    // Windows "Animation effects" off. Read on every transition, so a change applies without a restart.
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const dockH = parsePx(tok("--dock-h"));
     const pillH = parsePx(tok("--pill-h"));
     const margin = parsePx(tok("--dock-offset"));
@@ -43,37 +45,43 @@
       mode === "full" ? { width: clampW(dockContent.offsetWidth), height: dockH } : { width: clampW(pillContent.offsetWidth), height: pillH };
 
     let shape: Shape = { width: 0, height: dockH };
+    let opacity: Opacities = { dock: 1, pill: 0 };
     let frame = 0;
     let animating = false;
     let laidOut = false;
     let hidden = false;
 
-    const paint = (s: Shape, dockOpacity: number) => {
+    // `force` re-sends the window region even if the shape didn't change (a snap); during a transition an unchanged
+    // shape (reduced motion, after the snap) skips the IPC call.
+    const paint = (s: Shape, o: Opacities, force = false) => {
+      const moved = force || s.width !== shape.width || s.height !== shape.height;
       shape = s;
+      opacity = o;
       surface.style.width = `${s.width}px`;
       surface.style.height = `${s.height}px`;
       surface.style.left = `${(windowWidth - s.width) / 2}px`;
       surface.style.borderRadius = `${s.height / 2}px`;
-      dockContent.style.opacity = String(dockOpacity);
-      pillContent.style.opacity = String(1 - dockOpacity);
-      void setDockShape(s.width, s.height);
+      dockContent.style.opacity = String(o.dock);
+      pillContent.style.opacity = String(o.pill);
+      if (moved) void setDockShape(s.width, s.height);
     };
 
-    // rAF only while a transition runs; nothing ticks at rest.
+    // rAF only while a transition runs; nothing ticks at rest. T09: the contents crossfade (never a blank capsule),
+    // starting from whatever is on screen, so a reversal mid-transition continues smoothly. Both layers stay centred in
+    // the capsule (CSS), so the pill's clock rides up as the capsule grows instead of only fading.
     const animateTo = (mode: Mode) => {
       cancelAnimationFrame(frame);
-      const from = shape;
-      const duration = mode === "full" ? tExpand : tCollapse;
-      const start = performance.now();
+      const plan = transitionPlan(mode, reducedMotion.matches, timing);
+      const fromShape = shape;
+      const fromOpacity = opacity;
+      const clock = transitionClock(FRAME_MS);
       animating = true;
-      dockContent.style.opacity = "0";
-      pillContent.style.opacity = "0";
       const step = (t: number) => {
-        const elapsed = Math.min(duration, t - start);
-        const s = lerpShape(from, target(mode), ease(elapsed / duration));
-        const incoming = fadeIn(elapsed, duration, CONTENT_FADE_MS);
-        paint(s, mode === "full" ? incoming : 1 - incoming);
-        if (elapsed < duration) frame = requestAnimationFrame(step);
+        const elapsed = Math.min(plan.durationMs, clock(t));
+        const p = plan.durationMs > 0 ? elapsed / plan.durationMs : 1;
+        const s = plan.animateShape ? lerpShape(fromShape, target(mode), ease(p)) : target(mode);
+        paint(s, contentAt(mode, fromOpacity, p, xf));
+        if (p < 1) frame = requestAnimationFrame(step);
         else animating = false;
       };
       frame = requestAnimationFrame(step);
@@ -82,7 +90,7 @@
     const snapTo = (mode: Mode) => {
       cancelAnimationFrame(frame);
       animating = false;
-      paint(target(mode), mode === "full" ? 1 : 0);
+      paint(target(mode), mode === "full" ? { dock: 1, pill: 0 } : { dock: 0, pill: 1 }, true);
     };
 
     const ctrl = new DockController("full", parseMs(tok("--t-collapse-delay")), animateTo);
@@ -180,7 +188,7 @@
         // Starting hidden (a fullscreen app in front) never calls dockReady, so report ready here. Otherwise the
         // backend marks ready inside dock_ready, once the window is really shown (a failed show restores the taskbar).
         if (hidden) void dockStartup(null);
-        void windowReady(`dock (data-glass=${document.documentElement.dataset.glass}, collapse-delay=${parseMs(tok("--t-collapse-delay"))}ms)`);
+        void windowReady(`dock (data-glass=${document.documentElement.dataset.glass}, collapse-delay=${parseMs(tok("--t-collapse-delay"))}ms, expand=${timing.expandMs}ms, collapse=${timing.collapseMs}ms, ease=${tok("--ease-morph")}, reduced-motion=${reducedMotion.matches})`);
       } catch (e) {
         // The backend restores the taskbar on this report (and would at its deadline anyway).
         void dockStartup(String(e)).catch(() => {});
@@ -246,11 +254,13 @@
     box-shadow: inset 0 1px 0 var(--rim-inner);
     outline: none;
   }
+  /* Centred in the capsule both ways (T09; was bottom: 0, which sat 1 px high at rest), so during a transition each
+     layer follows the capsule's centre: the pill's clock slides up as the capsule grows, the dock's contents settle. */
   .layer {
     position: absolute;
     left: 50%;
-    bottom: 0;
-    transform: translateX(-50%);
+    top: 50%;
+    transform: translate(-50%, -50%);
     display: inline-flex;
     align-items: center;
     white-space: nowrap;

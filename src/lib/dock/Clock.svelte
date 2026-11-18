@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Dock slot 1: the clock (SPEC #8). Owned by T05. T01's look is kept: time · separator · short date, always
-  // visible at a fixed layout (tabular numbers), so the dock never changes width. Hover shows the full date as a
+  // Dock slot 1: the clock (SPEC #8). Owned by T05. T09: the time stacked over the short date, always
+  // visible at a fixed width (tabular numbers), so the dock never changes width. Hover shows the full date as a
   // tooltip; click opens Windows' Notification Center with the calendar (status_open "calendar").
   // Keeps its own minute timer (msUntilNextMinute) and re-checks the minute when the window becomes visible
   // again, because a hidden WebView throttles timers.
@@ -44,47 +44,40 @@
 
 <button class="clock-group" type="button" title={formatLongDate(now)} aria-label={`${formatTime(now)}, ${formatLongDate(now)}. Open calendar`} onclick={open}>
   <span class="clock">{formatTime(now)}</span>
-  <span class="sep"></span>
   <span class="date">{formatDate(now)}</span>
 </button>
 
 <style>
-  /* A plain button around T01's three spans: same gap as the dock's own flex gap, so the look is unchanged. */
+  /* T09: the time stacked over the date, both centred in the dock height; no separator. The slot is exactly the date
+     line's fixed width (the wider of the two), and the time is centred inside it, so 9:59 -> 10:00 and the daily date
+     change never resize the dock. Widths are tokens; tokens.test.ts checks the longest strings fit them. */
   .clock-group {
     display: inline-flex;
+    flex-direction: column;
     align-items: center;
+    justify-content: center;
     align-self: stretch;
-    gap: var(--group-gap);
+    gap: 0;
     padding: 0;
     border: 0;
     background: none;
     color: inherit;
     font: inherit;
+    line-height: var(--lh-stacked);
     cursor: default;
     outline: none;
   }
-  /* Fixed widths so 9:59 → 10:00 and the date's daily change never resize the dock. `ch` is the width of a
-     tabular digit: "10:00" fits in 5ch (the colon is narrower than a digit); the longest short dates
-     ("Wed May 30", "Wed Nov 30", about 10ch with the wide W, M, N) fit in 11ch. */
   .clock {
-    display: inline-block;
-    min-width: 5ch;
-    text-align: right;
-    font: 600 var(--fs-clock) var(--font-display);
+    min-width: var(--clock-time-w);
+    text-align: center;
+    font: 600 var(--fs-clock-stacked) / var(--lh-stacked) var(--font-display);
     font-variant-numeric: tabular-nums;
   }
   .date {
-    display: inline-block;
-    min-width: 11ch;
+    width: var(--clock-date-w);
     text-align: center;
-    font-size: var(--fs-small);
+    font-size: var(--fs-date-stacked);
     color: var(--text-dim);
     font-variant-numeric: tabular-nums;
-  }
-  .sep {
-    width: 1px;
-    align-self: stretch;
-    margin: 6px 0;
-    background: var(--separator);
   }
 </style>
