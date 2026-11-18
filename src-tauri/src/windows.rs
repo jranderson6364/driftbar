@@ -1,6 +1,12 @@
 //! Window queries (SPEC: `windows` module). The foreground maximized/fullscreen check and a WinEvent watcher that
 //! reports foreground changes (T01), plus true-fullscreen detection for fullscreen safety (SPEC #3, T06).
 //! Enumeration and grouping live in `window_list` (T03).
+//!
+//! M2 (T14):
+//! - The pill and fullscreen checks are about **the dock's monitor** ([`set_dock_monitor`]), no longer the primary one.
+//!   Until the dock is placed, the dock's monitor is the primary (M1 behaviour).
+//! - The monitor model: [`Monitor`] (stable id, bounds, work area, scale, primary flag), [`monitors`] to enumerate them,
+//!   and [`watch_displays`], which reports WM_DISPLAYCHANGE / WM_SETTINGCHANGE / WM_DPICHANGED from a hidden window.
 
 /// A screen rectangle in physical pixels (left, top, right, bottom), like Win32 `RECT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,9 +35,9 @@ pub enum Foreground {
     /// The desktop (Progman/WorkerW): full dock.
     Desktop,
     /// A normal app window (a maximized one covers the monitor: pill).
-    App { on_primary: bool, covers_monitor: bool },
+    App { on_dock_monitor: bool, covers_monitor: bool },
     /// A true fullscreen window (video, game, F11): nothing may draw over it.
-    Fullscreen { on_primary: bool },
+    Fullscreen { on_dock_monitor: bool },
 }
 
 /// The raw facts about the foreground window that [`classify`] needs.
@@ -46,7 +52,8 @@ pub struct Facts<'a> {
     pub borderless: bool,
     pub rect: Rect,
     pub monitor: Rect,
-    pub monitor_primary: bool,
+    /// The window is on the monitor the dock is on (M1: the primary monitor).
+    pub monitor_is_dock: bool,
 }
 
 /// Window classes that are transient shell UI rather than an app the user is working in.
@@ -74,10 +81,10 @@ pub fn quns_is_fullscreen(state: i32) -> bool {
 }
 
 /// Pure classification. `shell_says_fullscreen` (`SHQueryUserNotificationState`) is asked lazily, only on the
-/// primary monitor (the signal is global) and only when the other facts leave it open, because the watcher runs
+/// dock's monitor (the signal is global) and only when the other facts leave it open, because the watcher runs
 /// this on every move of the foreground window.
 ///
-/// Fullscreen needs all of: the primary monitor; not minimized; a rect that contains the whole monitor (taskbar area
+/// Fullscreen needs all of: the dock's monitor (M1: the primary); not minimized; a rect that contains the whole monitor (taskbar area
 /// included, no `MAX_GAP` slack, only `FULLSCREEN_SLACK` = 2 px per edge for Chrome's transient 1 px-short rect); **the shell's fullscreen signal, always** (style alone is never enough: under the
 /// takeover the work area equals the monitor, so frameless apps that "maximize" themselves, such as Electron, WPF
 /// `WindowStyle=None` or Qt, fill it during normal use); and, for a maximized window, also a borderless style.
@@ -85,7 +92,7 @@ pub fn quns_is_fullscreen(state: i32) -> bool {
 ///   style `0x170b0000`, rect == the monitor, QUNS busy), hence "maximized + borderless + signal".
 /// - A normal maximized window keeps its resize frame, so it stays the pill even when the shell says busy (a false
 ///   "hidden" would leave no taskbar at all).
-/// - On a secondary monitor nothing is fullscreen here (the signal is global), so the primary dock stays full.
+/// - On another monitor than the dock's, nothing is fullscreen here (the signal is global), so the dock stays full.
 pub fn classify(f: &Facts, shell_says_fullscreen: impl FnOnce() -> bool) -> Foreground {
     if f.is_own {
         return Foreground::Own;
@@ -105,10 +112,10 @@ pub fn classify(f: &Facts, shell_says_fullscreen: impl FnOnce() -> bool) -> Fore
         right: f.monitor.right - FULLSCREEN_SLACK,
         bottom: f.monitor.bottom - FULLSCREEN_SLACK,
     };
-    let fills_monitor = f.monitor_primary && !f.is_iconic && f.rect.contains(&slack);
+    let fills_monitor = f.monitor_is_dock && !f.is_iconic && f.rect.contains(&slack);
     let fullscreen = fills_monitor && (!f.is_zoomed || f.borderless) && shell_says_fullscreen();
     if fullscreen {
-        return Foreground::Fullscreen { on_primary: f.monitor_primary };
+        return Foreground::Fullscreen { on_dock_monitor: f.monitor_is_dock };
     }
     // Maximized windows overhang their monitor by a few pixels, so "covers" is containment, not equality.
     // A zoomed window also counts when it nearly covers the monitor (Chrome leaves a 1 px gap for an
@@ -120,18 +127,78 @@ pub fn classify(f: &Facts, shell_says_fullscreen: impl FnOnce() -> bool) -> Fore
         bottom: f.monitor.bottom - MAX_GAP,
     };
     let covers_monitor = !f.is_iconic && (f.rect.contains(&f.monitor) || (f.is_zoomed && f.rect.contains(&near)));
-    Foreground::App { on_primary: f.monitor_primary, covers_monitor }
+    Foreground::App { on_dock_monitor: f.monitor_is_dock, covers_monitor }
+}
+
+
+// --- M2 (T14): the monitor model ------------------------------------------------------------------------------------
+
+/// One monitor, as the placement and the glide see it. Physical px; `scale` = effective DPI / 96.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Monitor {
+    /// Stable across restarts (config key `placement`): see [`monitor_id`].
+    pub id: String,
+    pub bounds: crate::glide::Rect,
+    pub work: crate::glide::Rect,
+    pub scale: f64,
+    pub primary: bool,
+}
+
+/// The stable monitor id (pure, tested): the monitor's device interface path when Windows gives one
+/// (`\\?\DISPLAY#DEL40A3#...`: the physical monitor on its port, so it survives `\\.\DISPLAYn` renumbering and
+/// rearranging), else the GDI device name plus the monitor's position (`\\.\DISPLAY2@-2880,-435`).
+pub fn monitor_id(interface: Option<&str>, device: &str, x: i32, y: i32) -> String {
+    match interface.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(i) => i.to_string(),
+        None => format!("{device}@{x},{y}"),
+    }
+}
+
+/// Primary first, then left to right (so `m0` / `m1` in logs match the spike's naming), with ids made unique (two
+/// outputs reporting one interface path: the second gets `#2`).
+pub fn order_monitors(mut all: Vec<Monitor>) -> Vec<Monitor> {
+    all.sort_by(|a, b| b.primary.cmp(&a.primary).then(a.bounds.x.total_cmp(&b.bounds.x)).then(a.bounds.y.total_cmp(&b.bounds.y)));
+    let mut seen: Vec<String> = Vec::new();
+    for m in &mut all {
+        let base = m.id.clone();
+        let mut n = 1;
+        while seen.contains(&m.id) {
+            n += 1;
+            m.id = format!("{base}#{n}");
+        }
+        seen.push(m.id.clone());
+    }
+    all
+}
+
+/// The dock's monitor (its full bounds, physical px), for the pill and fullscreen checks. None: the primary (M1).
+static DOCK_MONITOR: std::sync::Mutex<Option<Rect>> = std::sync::Mutex::new(None);
+
+/// Set by the glide engine whenever the dock lands on a monitor.
+pub fn set_dock_monitor(bounds: Option<Rect>) {
+    *DOCK_MONITOR.lock().unwrap_or_else(|e| e.into_inner()) = bounds;
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn dock_monitor() -> Option<Rect> {
+    *DOCK_MONITOR.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Is a window on `monitor` (its full bounds) on the dock's monitor? `primary` is that monitor's primary flag, which
+/// decides while the dock hasn't been placed (`dock` None).
+pub fn is_dock_monitor(monitor: &Rect, primary: bool, dock: Option<Rect>) -> bool {
+    dock.map_or(primary, |d| d == *monitor)
 }
 
 #[cfg(windows)]
-pub use win::{current_foreground, watch_foreground};
+pub use win::{current_foreground, monitors, watch_displays, watch_foreground};
 
 #[cfg(windows)]
 mod win {
-    use super::{Facts, Foreground, Rect, classify, quns_is_fullscreen};
+    use super::{Facts, Foreground, Monitor, Rect, classify, dock_monitor, is_dock_monitor, monitor_id, order_monitors, quns_is_fullscreen};
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use win32::Win32::Foundation::{HWND, RECT};
+    use win32::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use win32::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use win32::Win32::System::Threading::GetCurrentProcessId;
     use win32::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
@@ -189,7 +256,7 @@ mod win {
                 borderless: is_borderless(style),
                 rect: rect(wr),
                 monitor: rect(mi.rcMonitor),
-                monitor_primary: mi.dwFlags & MONITORINFOF_PRIMARY != 0,
+                monitor_is_dock: is_dock_monitor(&rect(mi.rcMonitor), mi.dwFlags & MONITORINFOF_PRIMARY != 0, dock_monitor()),
             };
             let mut quns = None;
             let fg = classify(&facts, || {
@@ -253,6 +320,96 @@ mod win {
             .expect("spawn foreground watcher");
     }
 
+
+    /// Every monitor now (primary first, then left to right). Cheap; called at layout, at each glide start and after
+    /// a display change.
+    pub fn monitors() -> Vec<Monitor> {
+        use win32::Win32::Foundation::LPARAM;
+        use win32::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, HDC, HMONITOR, MONITORINFOEXW};
+        use win32::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        use win32::core::{BOOL, PCWSTR};
+        fn r(r: RECT) -> crate::glide::Rect {
+            crate::glide::Rect::new(r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64)
+        }
+        fn wstr(buf: &[u16]) -> String {
+            String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])
+        }
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+            let out = unsafe { &mut *(data.0 as *mut Vec<Monitor>) };
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if unsafe { GetMonitorInfoW(m, &mut info as *mut _ as *mut MONITORINFO) }.as_bool() {
+                let (mut dx, mut dy) = (96u32, 96u32);
+                let _ = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
+                let device = wstr(&info.szDevice);
+                // The monitor on this adapter output, asked for its device interface path (EDD_GET_DEVICE_INTERFACE_NAME).
+                let mut dd = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+                let iface = unsafe { EnumDisplayDevicesW(PCWSTR(info.szDevice.as_ptr()), 0, &mut dd, 1) }.as_bool().then(|| wstr(&dd.DeviceID));
+                let mi = info.monitorInfo;
+                out.push(Monitor {
+                    id: monitor_id(iface.as_deref(), &device, mi.rcMonitor.left, mi.rcMonitor.top),
+                    bounds: r(mi.rcMonitor),
+                    work: r(mi.rcWork),
+                    scale: if dx == 0 { 1.0 } else { dx as f64 / 96.0 },
+                    primary: mi.dwFlags & MONITORINFOF_PRIMARY != 0,
+                });
+            }
+            BOOL(1)
+        }
+        let mut all: Vec<Monitor> = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut all as *mut _ as isize));
+        }
+        order_monitors(all)
+    }
+
+    type DisplayCallback = Box<dyn Fn(&'static str) + Send + Sync>;
+    static DISPLAY_CALLBACK: OnceLock<DisplayCallback> = OnceLock::new();
+
+    unsafe extern "system" fn display_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        use win32::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE};
+        let why = match msg {
+            WM_DISPLAYCHANGE => Some("WM_DISPLAYCHANGE"),
+            WM_DPICHANGED => Some("WM_DPICHANGED"),
+            WM_SETTINGCHANGE => Some("WM_SETTINGCHANGE"),
+            _ => None,
+        };
+        if let (Some(why), Some(cb)) = (why, DISPLAY_CALLBACK.get()) {
+            cb(why);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    /// Calls `cb` (on the watcher's own thread) on every display change, scaling change or settings change (the work
+    /// area changes arrive as WM_SETTINGCHANGE / SPI_SETWORKAREA). A hidden top-level window gets the broadcasts
+    /// (message-only windows don't). Event-driven: the thread blocks in GetMessage, nothing ticks. Callers debounce.
+    pub fn watch_displays(cb: impl Fn(&'static str) + Send + Sync + 'static) {
+        if DISPLAY_CALLBACK.set(Box::new(cb)).is_err() {
+            return;
+        }
+        std::thread::Builder::new()
+            .name("driftbar-displays".into())
+            .spawn(|| unsafe {
+                use win32::Win32::System::LibraryLoader::GetModuleHandleW;
+                use win32::Win32::UI::WindowsAndMessaging::{CreateWindowExW, RegisterClassW, WINDOW_EX_STYLE, WNDCLASSW, WS_POPUP};
+                use win32::core::w;
+                let hinst = GetModuleHandleW(None).unwrap_or_default();
+                let class = w!("DriftbarDisplayWatcher");
+                let wc = WNDCLASSW { lpfnWndProc: Some(display_proc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
+                RegisterClassW(&wc);
+                if let Err(e) = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Driftbar display watcher"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), None) {
+                    crate::config::log(&format!("ERROR creating the display watcher window: {e}"));
+                    return;
+                }
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            })
+            .expect("spawn display watcher");
+    }
+
     #[cfg(test)]
     mod tests {
         use super::is_borderless;
@@ -285,7 +442,7 @@ mod tests {
     const MAXED: Rect = Rect { left: -8, top: -8, right: 1928, bottom: 1088 };
 
     fn facts(class: &str, zoomed: bool, iconic: bool, borderless: bool, rect: Rect) -> Facts<'_> {
-        Facts { class, is_own: false, is_zoomed: zoomed, is_iconic: iconic, borderless, rect, monitor: MON, monitor_primary: true }
+        Facts { class, is_own: false, is_zoomed: zoomed, is_iconic: iconic, borderless, rect, monitor: MON, monitor_is_dock: true }
     }
 
     /// Classify with a shell state that must not be asked for.
@@ -293,8 +450,8 @@ mod tests {
         classify(f, || panic!("shell state asked for {f:?}"))
     }
 
-    const PILL: Foreground = Foreground::App { on_primary: true, covers_monitor: true };
-    const FULL_PRIMARY: Foreground = Foreground::Fullscreen { on_primary: true };
+    const PILL: Foreground = Foreground::App { on_dock_monitor: true, covers_monitor: true };
+    const FULL_PRIMARY: Foreground = Foreground::Fullscreen { on_dock_monitor: true };
 
     // --- T01 behavior, kept ---
 
@@ -306,7 +463,7 @@ mod tests {
     #[test]
     fn restored_window_does_not_cover() {
         let f = facts("Notepad", false, false, false, HALF);
-        assert_eq!(no_quns(&f), Foreground::App { on_primary: true, covers_monitor: false });
+        assert_eq!(no_quns(&f), Foreground::App { on_dock_monitor: true, covers_monitor: false });
     }
 
     #[test]
@@ -320,16 +477,16 @@ mod tests {
     fn zoomed_flag_on_a_small_window_does_not_cover() {
         // Seen in T01 testing: MoveWindow on a maximized Notepad keeps IsZoomed() true at 700 x 500.
         let moved = Rect { left: 100, top: 80, right: 800, bottom: 580 };
-        assert_eq!(no_quns(&facts("Notepad", true, false, false, moved)), Foreground::App { on_primary: true, covers_monitor: false });
+        assert_eq!(no_quns(&facts("Notepad", true, false, false, moved)), Foreground::App { on_dock_monitor: true, covers_monitor: false });
     }
 
     #[test]
     fn minimized_window_does_not_cover() {
         let f = facts("Notepad", true, true, false, MAXED);
-        assert_eq!(no_quns(&f), Foreground::App { on_primary: true, covers_monitor: false });
+        assert_eq!(no_quns(&f), Foreground::App { on_dock_monitor: true, covers_monitor: false });
         // Even a minimized borderless fullscreen game is not fullscreen.
         let g = facts("UnityWndClass", false, true, true, MON);
-        assert_eq!(no_quns(&g), Foreground::App { on_primary: true, covers_monitor: false });
+        assert_eq!(no_quns(&g), Foreground::App { on_dock_monitor: true, covers_monitor: false });
     }
 
     #[test]
@@ -356,7 +513,7 @@ mod tests {
         // Under the takeover the work area is the whole monitor, so a frameless Electron / WPF WindowStyle=None / Qt
         // app that "maximizes" itself (not zoomed) fills it during normal use: never hidden on style alone.
         let f = facts("HwndWrapper[App;;]", false, false, true, MON);
-        assert_eq!(classify(&f, || quns_is_fullscreen(5)), Foreground::App { on_primary: true, covers_monitor: true });
+        assert_eq!(classify(&f, || quns_is_fullscreen(5)), Foreground::App { on_dock_monitor: true, covers_monitor: true });
         assert_eq!(classify(&f, || quns_is_fullscreen(2)), FULL_PRIMARY);
     }
 
@@ -409,16 +566,16 @@ mod tests {
     fn a_borderless_window_short_of_the_taskbar_area_is_not_fullscreen() {
         // A borderless window sized to the work area (taskbar visible) is not "fullscreen".
         let work = Rect { left: 0, top: 0, right: 1920, bottom: 1032 };
-        assert_eq!(no_quns(&facts("Chrome_WidgetWin_1", false, false, true, work)), Foreground::App { on_primary: true, covers_monitor: false });
+        assert_eq!(no_quns(&facts("Chrome_WidgetWin_1", false, false, true, work)), Foreground::App { on_dock_monitor: true, covers_monitor: false });
         // A small borderless popup (a splash screen) is not either.
-        assert_eq!(no_quns(&facts("SplashWnd", false, false, true, HALF)), Foreground::App { on_primary: true, covers_monitor: false });
+        assert_eq!(no_quns(&facts("SplashWnd", false, false, true, HALF)), Foreground::App { on_dock_monitor: true, covers_monitor: false });
     }
 
     #[test]
     fn fullscreen_on_the_secondary_monitor_leaves_the_primary_alone() {
         // The global shell signal isn't asked on the secondary monitor; the window is an App there (dock stays full).
-        let f = Facts { monitor: SECOND, monitor_primary: false, ..facts("Chrome_WidgetWin_1", false, false, true, SECOND) };
-        assert_eq!(no_quns(&f), Foreground::App { on_primary: false, covers_monitor: true });
+        let f = Facts { monitor: SECOND, monitor_is_dock: false, ..facts("Chrome_WidgetWin_1", false, false, true, SECOND) };
+        assert_eq!(no_quns(&f), Foreground::App { on_dock_monitor: false, covers_monitor: true });
     }
 
     #[test]
@@ -436,7 +593,7 @@ mod tests {
         assert_eq!(classify(&Facts { monitor: mon, ..facts("Chrome_WidgetWin_1", false, false, true, two) }, || quns_is_fullscreen(2)), FULL_PRIMARY);
         // 3 px short is beyond the slack: the signal isn't even asked.
         let three = Rect { left: 0, top: 0, right: 2880, bottom: 1797 };
-        assert_eq!(no_quns(&Facts { monitor: mon, ..facts("Chrome_WidgetWin_1", false, false, true, three) }), Foreground::App { on_primary: true, covers_monitor: false });
+        assert_eq!(no_quns(&Facts { monitor: mon, ..facts("Chrome_WidgetWin_1", false, false, true, three) }), Foreground::App { on_dock_monitor: true, covers_monitor: false });
     }
 
     #[test]
@@ -448,6 +605,42 @@ mod tests {
         // ...including one that stops 1 px short (Chrome over an auto-hide taskbar).
         let gap = Rect { left: -8, top: -8, right: 1928, bottom: 1079 };
         assert_eq!(classify(&facts("Chrome_WidgetWin_1", true, false, false, gap), || quns_is_fullscreen(2)), PILL);
+    }
+
+
+    // --- T14: the monitor model and the dock's monitor ---
+
+    fn mon(id: &str, x: f64, primary: bool) -> Monitor {
+        let r = crate::glide::Rect::new(x, 0.0, 1920.0, 1080.0);
+        Monitor { id: id.into(), bounds: r, work: r, scale: 1.0, primary }
+    }
+
+    #[test]
+    fn monitor_id_prefers_the_interface_path() {
+        assert_eq!(monitor_id(Some(r"\\?\DISPLAY#DEL40A3#5&1&UID4353"), r"\\.\DISPLAY1", 0, 0), r"\\?\DISPLAY#DEL40A3#5&1&UID4353");
+        assert_eq!(monitor_id(Some("  "), r"\\.\DISPLAY2", -2880, -435), r"\\.\DISPLAY2@-2880,-435");
+        assert_eq!(monitor_id(None, r"\\.\DISPLAY2", -2880, -435), r"\\.\DISPLAY2@-2880,-435");
+    }
+
+    #[test]
+    fn monitors_are_primary_first_then_left_to_right_with_unique_ids() {
+        let all = order_monitors(vec![mon("b", 1920.0, false), mon("x", -2880.0, false), mon("p", 0.0, true), mon("x", 3840.0, false)]);
+        let ids: Vec<&str> = all.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["p", "x", "b", "x#2"]);
+    }
+
+    #[test]
+    fn the_dock_monitor_decides_pill_and_fullscreen_once_placed() {
+        // Unplaced: the primary (M1). Placed on SECOND: only windows on SECOND count.
+        assert!(is_dock_monitor(&MON, true, None));
+        assert!(!is_dock_monitor(&SECOND, false, None));
+        assert!(is_dock_monitor(&SECOND, false, Some(SECOND)));
+        assert!(!is_dock_monitor(&MON, true, Some(SECOND)));
+        // A maximized window on the dock's (secondary) monitor gives the pill; fullscreen there hides the dock.
+        let f = Facts { monitor: SECOND, monitor_is_dock: is_dock_monitor(&SECOND, false, Some(SECOND)), ..facts("Notepad", true, false, false, Rect { left: 1912, top: -8, right: 3848, bottom: 1088 }) };
+        assert_eq!(no_quns(&f), PILL);
+        let g = Facts { monitor: SECOND, monitor_is_dock: true, ..facts("Chrome_WidgetWin_1", false, false, true, SECOND) };
+        assert_eq!(classify(&g, || quns_is_fullscreen(2)), FULL_PRIMARY);
     }
 
     #[test]

@@ -3,7 +3,9 @@
 // or "$lib/ipc/<feature>". Feature files call `invoke` with their module's command prefix (see lib.rs).
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Mode } from "../dockState";
+import type { Anchor, DockRects, DockShapes, Mode, Orientation, Pin } from "../dockState";
+
+export type { Anchor, DockRects, DockShapes, Orientation } from "../dockState";
 
 /** What the backend can report: T06 adds "hidden" (a fullscreen app in front: nothing is drawn). */
 export type BackendMode = Mode | "hidden";
@@ -34,15 +36,67 @@ export function dockStartup(error: string | null): Promise<void> {
   return invoke("dock_startup", { error });
 }
 
-/** Sizes the dock window once to the max dock width (work area minus `margin` per side), `height` tall,
- *  bottom center, `offset` above the work area's bottom (logical px). Resolves to the window's width. */
-export function layoutDock(height: number, offset: number, margin: number): Promise<number> {
-  return invoke<number>("layout_dock", { height, offset, margin });
+// --- M2 (T14): placement -------------------------------------------------------------------------------------------
+
+/** The eight spots (SPEC-M2 #2). The side ones carry the vertical dock. */
+export type Spot = "bottom-left" | "bottom-middle" | "bottom-right" | "top-left" | "top-middle" | "top-right" | "left-middle" | "right-middle";
+
+/** The `dock-placement` event (T14 contract, tasks/handoff/T14.md). Window-relative values are logical px.
+ *  - `layout`: the first layout or a display change (a jump). `start`: a glide begins (`orientation`, `spot`, `monitor`
+ *    are the destination; `anchor` is the destination's). `move`: a frame whose window-relative capsules changed:
+ *    draw exactly `shapes`. `end`: landed; lay out at `anchor` from now on.
+ *  - A horizontal <-> vertical glide grows the window to the union box at its start and shrinks it to the destination's
+ *    box on landing, along the edges the capsules aren't anchored to; pin the CSS with `pin` / `boxWidth` / `boxHeight`.
+ *  - `contentOpacity`: on a monitor crossing the content fades out around the DPI switch (glass stays).
+ *  - Apply only a `seq` newer than the last one applied (`SeqGate`). */
+export type PlacementEvent = {
+  seq: number;
+  phase: "layout" | "start" | "move" | "end";
+  monitor: string;
+  spot: Spot;
+  orientation: Orientation;
+  progress: number;
+  ms: number;
+  cross: boolean;
+  contentOpacity: number;
+  shapes: DockRects;
+  anchor: Anchor;
+  /** The window edges to pin the capsules' CSS to now (`pinnedStyle`): the start spot's for the grow at a box change,
+   *  the destination's for the shrink on landing. */
+  pin: Pin;
+  /** The window's current size (logical px): its orientation's box at rest, the union box during a box change. */
+  boxWidth: number;
+  boxHeight: number;
+  maxWidth: number;
+};
+
+/** Sizes and places the dock window once (a fixed logical box, M1's place: the primary monitor's bottom middle,
+ *  `offset` above its work area; `margin` is kept to the monitor's sides; logical px). Resolves to the first `layout`
+ *  placement: the anchor to lay the capsules out at and the widest horizontal capsule (`maxWidth`). */
+export function layoutDock(height: number, offset: number, margin: number): Promise<PlacementEvent> {
+  return invoke<PlacementEvent>("layout_dock", { height, offset, margin });
 }
 
-/** Clips the dock window to a bottom-centered capsule of this size (logical px). */
-export function setDockShape(width: number, height: number): Promise<void> {
-  return invoke("set_dock_shape", { width, height });
+/** Reports the capsules' sizes for an orientation (logical px). At rest in that orientation the backend lays them out at
+ *  the anchor (`layoutCapsules`, the same rule) and clips the window to them; during a glide they are the destination's
+ *  sizes. Send the vertical sizes when a glide to a side spot starts. */
+export function setDockShapes(orientation: Orientation, shapes: DockShapes): Promise<void> {
+  return invoke("set_dock_shapes", { orientation, shapes });
+}
+
+/** Subscribe to `dock-placement` (see `PlacementEvent`). */
+export function onPlacement(cb: (ev: PlacementEvent) => void): Promise<UnlistenFn> {
+  return listen<PlacementEvent>("dock-placement", (e) => cb(e.payload));
+}
+
+/** The last layout / start / end placement event, or null before `layoutDock`. */
+export function getDockLayout(): Promise<PlacementEvent | null> {
+  return invoke<PlacementEvent | null>("get_dock_layout");
+}
+
+/** Moves the dock to `spot` on `monitor` (a monitor id from a placement event). It glides; follow `onPlacement`. */
+export function dockPlace(monitor: string, spot: Spot): Promise<void> {
+  return invoke("dock_place", { monitor, spot });
 }
 
 /** Shows the dock window without taking focus; call after the first frame has painted. */

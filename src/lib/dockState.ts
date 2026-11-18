@@ -204,3 +204,81 @@ export function transitionPlan(mode: Mode, reducedMotion: boolean, t: Timing): {
   if (reducedMotion) return { durationMs: t.reducedFadeMs, animateShape: false };
   return { durationMs: mode === "full" ? t.expandMs : t.collapseMs, animateShape: true };
 }
+
+// --- M2 (T14): placement geometry, the twin of src-tauri/src/glide.rs `layout` ---------------------------------------
+
+export type Orientation = "horizontal" | "vertical";
+export type Align = "start" | "center" | "end";
+/** Where the capsules sit in the dock window (logical px): the point and how they align to it on each axis. */
+export type Anchor = { x: number; y: number; h: Align; v: Align };
+export type CapsuleSize = { w: number; h: number };
+export type CapsuleRect = { x: number; y: number; w: number; h: number };
+/** What the page reports with `setDockShapes`: the main capsule, the info island (option B, vertical only) and the gap
+ *  between them (default `ISLAND_GAP`; smaller or negative while the island grows out of the main capsule). */
+export type DockShapes = { main: CapsuleSize; island?: CapsuleSize | null; gap?: number };
+export type DockRects = { main: CapsuleRect; island: CapsuleRect | null };
+
+/** STYLE "Vertical dock" reference sizes (logical px), used until T16's vertical layout measures its own. The tokens
+ *  `--dock-w-vertical`, `--pill-w-vertical`, `--island-gap` override them once T16 adds them. */
+export const ISLAND_GAP = 8;
+export const VERTICAL_FULL: DockShapes = { main: { w: 56, h: 577 }, island: { w: 56, h: 177 } };
+export const VERTICAL_PILL: DockShapes = { main: { w: 28, h: 112 } };
+
+const aligned = (at: number, len: number, a: Align) => (a === "start" ? at : a === "center" ? at - len / 2 : at - len);
+
+/** The layout rule shared with the backend (glide.rs `layout`, same fixtures in both test suites): the main capsule
+ *  aligned to the anchor on both axes; the island aligned the same way across, its bottom edge `gap` above the main
+ *  capsule's top. An island under 1 px is none. */
+export function layoutCapsules(a: Anchor, s: DockShapes): DockRects {
+  const main = { x: aligned(a.x, s.main.w, a.h), y: aligned(a.y, s.main.h, a.v), w: s.main.w, h: s.main.h };
+  const i = s.island;
+  const island = i && i.w >= 1 && i.h >= 1 ? { x: aligned(a.x, i.w, a.h), y: main.y - (s.gap ?? ISLAND_GAP) - i.h, w: i.w, h: i.h } : null;
+  return { main, island };
+}
+
+/** The window edges the capsules are anchored to (glide.rs `pin_of`). The page pins its CSS there (`right` / `bottom`
+ *  instead of `left` / `top`), so the backend growing or shrinking the window along the other edges (a horizontal <->
+ *  vertical glide) moves nothing it draws, even before the page re-runs. */
+export type Pin = { h: "left" | "right"; v: "top" | "bottom" };
+export function pinOf(a: Anchor): Pin {
+  return { h: a.h === "end" ? "right" : "left", v: a.v === "end" ? "bottom" : "top" };
+}
+
+/** CSS offsets for a window-relative rect in a `box` (logical px), pinned to `pin`'s edges. */
+export function pinnedStyle(r: CapsuleRect, box: CapsuleSize, pin: Pin): { left: string; right: string; top: string; bottom: string } {
+  const h = pin.h === "right" ? { left: "auto", right: `${box.w - r.x - r.w}px` } : { left: `${r.x}px`, right: "auto" };
+  const v = pin.v === "bottom" ? { top: "auto", bottom: `${box.h - r.y - r.h}px` } : { top: `${r.y}px`, bottom: "auto" };
+  return { ...h, ...v };
+}
+
+/** Interpolates two capsule sets (the pill <-> dock morph in either orientation). An island present at one end only
+ *  grows from (or shrinks to) nothing; at `e` = 1 the result is exactly `to`. */
+export function lerpShapes(from: DockShapes, to: DockShapes, e: number): DockShapes {
+  if (e >= 1) return to;
+  const l = (a: number, b: number) => a + (b - a) * e;
+  const size = (a: CapsuleSize, b: CapsuleSize) => ({ w: l(a.w, b.w), h: l(a.h, b.h) });
+  const none = { w: 0, h: 0 };
+  const island = from.island || to.island ? size(from.island ?? none, to.island ?? none) : null;
+  return { main: size(from.main, to.main), island, gap: l(from.gap ?? ISLAND_GAP, to.gap ?? ISLAND_GAP) };
+}
+
+export function sameShapes(a: DockShapes, b: DockShapes): boolean {
+  const eq = (x?: CapsuleSize | null, y?: CapsuleSize | null) => (!x && !y) || (!!x && !!y && x.w === y.w && x.h === y.h);
+  return eq(a.main, b.main) && eq(a.island, b.island) && (a.gap ?? ISLAND_GAP) === (b.gap ?? ISLAND_GAP);
+}
+
+/** The Svelte context key under which +page.svelte publishes `{ current: Orientation }` (reactive) to the dock slots
+ *  (T16: `getContext<OrientationContext>(ORIENTATION_CONTEXT).current`). A context, not a prop, so the slots need no
+ *  prop until T16 adds their vertical layouts. */
+export const ORIENTATION_CONTEXT = "driftbar:orientation";
+export type OrientationContext = { readonly current: Orientation };
+
+/** Latest-wins filter for `dock-placement` events (their `seq` grows with every event). */
+export class SeqGate {
+  private last = -1;
+  accept(seq: number): boolean {
+    if (seq <= this.last) return false;
+    this.last = seq;
+    return true;
+  }
+}

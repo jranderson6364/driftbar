@@ -1,0 +1,1867 @@
+//! The moving dock's window machinery (M2, T14): where the dock window sits for a placement, the two-capsule shape,
+//! and the glide between placements. Production version of the T12/T13 spike's approach (a), DECISIONS #34/#35.
+//!
+//! # The window box
+//! **Per orientation** (the Lead's fix after T14's resting-RAM measurement: the union box cost 171 MB at rest on the
+//! 175% monitor): the dock rests in its orientation's box ([`orientation_box`]): horizontal = the union's width by
+//! `--dock-h` + 16, vertical = `--dock-w-vertical` + 16 by the union's height. A horizontal <-> vertical glide grows the
+//! window to the union box ([`box_logical`]) at its start and shrinks it to the destination's box on landing, along the
+//! edges the capsules aren't anchored to ([`resized`]); the page pins its CSS to the anchored edges ([`Pin`]).
+//! Same-orientation glides on one monitor keep their box. **Crossings use the union box too** (a deviation from the
+//! Lead's plan, measured: with the small boxes Windows switched the DPI at p 0.06-0.10, before the content fade).
+//!
+//! The union box, the largest window ever needed: The visible glass is only the
+//! window region (the RGN_OR union of the capsules' round-rect regions) plus the backdrop clips; everything else is
+//! not drawn and lets clicks through.
+//! - Width: the narrowest monitor's logical work-area width minus `margin` per side, so the box fits inside every
+//!   monitor at rest. The horizontal dock may be up to `width − 2 × BOX_PAD` wide (M1's cap was the primary's work
+//!   area minus the margins; it only binds with a very full dock).
+//! - Height: option B's pair (STYLE "Vertical dock": 177 + 8 + 577 = 762) plus `BOX_PAD` above and below.
+//! - **Deviation from "the largest capsule at the largest scale ratio" (T14 task):** that box would be wider than the
+//!   175% monitor for any real dock (≈ 1000 px × 1.75), and at rest the box must stay inside the dock's monitor
+//!   (T13). So during a monitor crossing, before Windows switches the window's DPI, a capsule that outgrows the window
+//!   is clamped to it ([`Shape::clamped_into`]). The content is hidden then; only the glass can show the clamp.
+//!
+//! # Placing (pure, tested)
+//! A spot gives an [`Anchor`]: a point plus how the capsules align to it (bottom spots: the capsule's bottom edge
+//! `offset` above the work area, left/middle/right; side spots: the screen-side edge, and the main capsule's centre
+//! placed so the full pair is centred vertically). The page and this module both turn the page's capsule sizes into
+//! window-relative rects with the same rule, [`layout`] (TS twin: `layoutCapsules` in `src/lib/dockState.ts`, tested
+//! on the same fixtures). The rest window ([`rest_window`]) holds the anchor at a fixed point of the box (so a size
+//! change never moves the window), clamped inside the monitor.
+//!
+//! # Gliding
+//! - Same monitor: the window goes from its box to the next rest box on the same curve as the shape (same size), so
+//!   the window-relative shape is a plain interpolation and a pure translation changes no region at all.
+//! - Across monitors (T12): the box is centred on the shape at the window's current DPI, blended from the start box
+//!   (first 12%) and into the target rest box (last 40%), so the ends don't jump. When Windows switches the window's
+//!   DPI inside `SetWindowPos`, the frame is re-applied at the new scale in the same tick. The page hides the content
+//!   (not the glass) from 12% to 60%, where the switch happens (measured at 19–42%).
+//! - Frames are paced by `DwmFlush` on a worker thread that lives only while a glide runs (nothing ticks at rest),
+//!   and applied on the main thread (composition objects are thread-affine), never more than one queued. Progress is
+//!   computed when the frame is applied. The region and clips are only touched when the window-relative shape changes.
+//! - The backend owns the window-relative rects while moving and tells the page (`dock-placement` events, phase
+//!   `move`) on every frame where they change; at rest the page drives its own size changes ([`set_shapes`]).
+
+use crate::dock_state::{Orientation, Placement, Spot};
+use crate::windows::Monitor;
+use serde::{Deserialize, Serialize};
+
+/// One glide, ms (SPEC-M2 #6: ≤ 400 ms; DECISIONS #34). The spike's approved 350 ms. Requested token: `--t-glide`.
+pub const GLIDE_MS: f64 = 350.0;
+/// `--ease-morph` in tokens.css.
+pub const EASE: (f64, f64, f64, f64) = (0.3, 0.7, 0.4, 1.0);
+/// Option B's reference sizes, logical px (STYLE "Vertical dock"). The page reports the real sizes; these place the
+/// pair and size the box until it does.
+pub const ISLAND: (f64, f64) = (56.0, 177.0);
+pub const ISLAND_GAP: f64 = 8.0;
+pub const MAIN_V: (f64, f64) = (56.0, 577.0);
+#[allow(dead_code)] // the vertical pill's reference size: tests here, T16's layout
+pub const PILL_V: (f64, f64) = (28.0, 112.0);
+pub const PAIR_H: f64 = ISLAND.1 + ISLAND_GAP + MAIN_V.1;
+/// Room around the capsules inside the box, logical px.
+pub const BOX_PAD: f64 = 8.0;
+/// Content fade around a monitor crossing (linear progress): out by 0.12, hidden until 0.6, back by 1.0.
+pub const CROSS_FADE: (f64, f64) = (0.12, 0.6);
+
+// --- geometry --------------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    pub const fn new(x: f64, y: f64, w: f64, h: f64) -> Self {
+        Rect { x, y, w, h }
+    }
+    pub fn cx(&self) -> f64 {
+        self.x + self.w / 2.0
+    }
+    pub fn cy(&self) -> f64 {
+        self.y + self.h / 2.0
+    }
+    pub fn right(&self) -> f64 {
+        self.x + self.w
+    }
+    pub fn bottom(&self) -> f64 {
+        self.y + self.h
+    }
+    pub fn lerp(a: Rect, b: Rect, t: f64) -> Rect {
+        let l = |p: f64, q: f64| p + (q - p) * t;
+        Rect { x: l(a.x, b.x), y: l(a.y, b.y), w: l(a.w, b.w), h: l(a.h, b.h) }
+    }
+    #[cfg(test)]
+    pub fn contains(&self, o: &Rect) -> bool {
+        o.x >= self.x - 1e-6 && o.y >= self.y - 1e-6 && o.right() <= self.right() + 1e-6 && o.bottom() <= self.bottom() + 1e-6
+    }
+    pub fn scaled(&self, k: f64) -> Rect {
+        Rect { x: self.x * k, y: self.y * k, w: self.w * k, h: self.h * k }
+    }
+    pub fn round(&self) -> Rect {
+        Rect { x: self.x.round(), y: self.y.round(), w: self.w.round().max(1.0), h: self.h.round().max(1.0) }
+    }
+    pub fn offset(&self, dx: f64, dy: f64) -> Rect {
+        Rect { x: self.x + dx, y: self.y + dy, ..*self }
+    }
+    pub fn union(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
+    }
+    /// The same size moved inside `bounds` where it fits; along an axis where it doesn't, unchanged.
+    pub fn clamped_into(&self, bounds: &Rect) -> Rect {
+        let fit = |p: f64, len: f64, lo: f64, span: f64| if len > span { p } else { p.clamp(lo, lo + span - len) };
+        Rect { x: fit(self.x, self.w, bounds.x, bounds.w), y: fit(self.y, self.h, bounds.y, bounds.h), ..*self }
+    }
+    /// Shrunk to fit `bounds` if needed, then moved inside it.
+    pub fn squeezed_into(&self, bounds: &Rect) -> Rect {
+        Rect { w: self.w.min(bounds.w), h: self.h.min(bounds.h), ..*self }.clamped_into(bounds)
+    }
+}
+
+/// The dock's glass: one capsule (horizontal dock, any pill) or option B's pair (the info island above the main
+/// capsule).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shape {
+    pub main: Rect,
+    pub island: Option<Rect>,
+}
+
+impl Shape {
+    pub fn one(main: Rect) -> Shape {
+        Shape { main, island: None }
+    }
+    pub fn bounds(&self) -> Rect {
+        self.island.map_or(self.main, |i| self.main.union(&i))
+    }
+    pub fn capsules(&self) -> Vec<Rect> {
+        std::iter::once(self.main).chain(self.island).collect()
+    }
+    pub fn offset(&self, dx: f64, dy: f64) -> Shape {
+        Shape { main: self.main.offset(dx, dy), island: self.island.map(|i| i.offset(dx, dy)) }
+    }
+    pub fn scaled(&self, k: f64) -> Shape {
+        Shape { main: self.main.scaled(k), island: self.island.map(|i| i.scaled(k)) }
+    }
+    pub fn round(&self) -> Shape {
+        Shape { main: self.main.round(), island: self.island.map(|i| i.round()) }
+    }
+    /// Every capsule squeezed inside a `w` × `h` window (a crossing's safety net, see the module header).
+    pub fn clamped_into(&self, w: f64, h: f64) -> Shape {
+        let b = Rect::new(0.0, 0.0, w, h);
+        Shape { main: self.main.squeezed_into(&b), island: self.island.map(|i| i.squeezed_into(&b)) }
+    }
+    /// Where the island hides inside the main capsule: a circle at its top centre (STYLE: the island grows out of
+    /// the main capsule and moves up; the bottom dock splits the same way).
+    pub fn seed(main: &Rect) -> Rect {
+        let s = main.w.min(main.h);
+        Rect::new(main.cx() - s / 2.0, main.y, s, s)
+    }
+    /// Both ends with an island: one missing at an end is the seed inside that end's main capsule.
+    pub fn seeded(a: &Shape, b: &Shape) -> (Shape, Shape) {
+        match (a.island, b.island) {
+            (None, Some(_)) => (Shape { island: Some(Shape::seed(&a.main)), ..*a }, *b),
+            (Some(_), None) => (*a, Shape { island: Some(Shape::seed(&b.main)), ..*b }),
+            _ => (*a, *b),
+        }
+    }
+    /// The shape at `t`: every rect a plain interpolation of its two ends, an island missing at one end growing out of
+    /// (or back into) that end's main capsule. At `t = 1` it is exactly `b`.
+    pub fn lerp(a: &Shape, b: &Shape, t: f64) -> Shape {
+        if t >= 1.0 {
+            return *b;
+        }
+        if t <= 0.0 {
+            return *a;
+        }
+        let (a2, b2) = Shape::seeded(a, b);
+        let island = match (a2.island, b2.island) {
+            (Some(i), Some(j)) => Some(Rect::lerp(i, j, t)),
+            _ => None,
+        };
+        Shape { main: Rect::lerp(a.main, b.main, t), island }
+    }
+}
+
+/// CSS `cubic-bezier(x1, y1, x2, y2)` at time fraction `x` (0..=1): solve the curve's x(t) = x, return y(t).
+pub fn bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    if x == 0.0 || x == 1.0 {
+        return x;
+    }
+    let coord = |t: f64, p1: f64, p2: f64| {
+        let u = 1.0 - t;
+        3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t
+    };
+    let dcoord = |t: f64, p1: f64, p2: f64| {
+        let u = 1.0 - t;
+        3.0 * u * u * p1 + 6.0 * u * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
+    };
+    let mut t = x;
+    for _ in 0..8 {
+        let err = coord(t, x1, x2) - x;
+        if err.abs() < 1e-7 {
+            return coord(t, y1, y2);
+        }
+        let d = dcoord(t, x1, x2);
+        if d.abs() < 1e-6 {
+            break;
+        }
+        t = (t - err / d).clamp(0.0, 1.0);
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..60 {
+        t = (lo + hi) / 2.0;
+        if coord(t, x1, x2) < x {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    coord(t, y1, y2)
+}
+
+pub fn ease(p: f64) -> f64 {
+    bezier(EASE.0, EASE.1, EASE.2, EASE.3, p)
+}
+
+// --- layout: the contract shared with the page ----------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    Start,
+    Center,
+    End,
+}
+
+/// Where the capsules sit: the point (`x`, `y`) and how they align to it on each axis. In the window it is logical
+/// px (what the page gets); on the screen, physical px.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Anchor {
+    pub x: f64,
+    pub y: f64,
+    pub h: Align,
+    pub v: Align,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Size {
+    pub w: f64,
+    pub h: f64,
+}
+
+/// What the page reports (`set_dock_shapes`): the main capsule's size, the island's if shown, and the gap between
+/// them (default `ISLAND_GAP`; smaller or negative while the island grows out of the main capsule). Logical px.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shapes {
+    pub main: Size,
+    #[serde(default)]
+    pub island: Option<Size>,
+    #[serde(default)]
+    pub gap: Option<f64>,
+}
+
+impl Shapes {
+    pub fn one(w: f64, h: f64) -> Shapes {
+        Shapes { main: Size { w, h }, island: None, gap: None }
+    }
+    /// Option B's reference pair.
+    pub fn pair() -> Shapes {
+        Shapes { main: Size { w: MAIN_V.0, h: MAIN_V.1 }, island: Some(Size { w: ISLAND.0, h: ISLAND.1 }), gap: None }
+    }
+}
+
+fn aligned(at: f64, len: f64, a: Align) -> f64 {
+    match a {
+        Align::Start => at,
+        Align::Center => at - len / 2.0,
+        Align::End => at - len,
+    }
+}
+
+/// The layout rule (the page has the same one): the main capsule aligned to the anchor on both axes; the island
+/// aligned the same way across, its bottom edge `gap` above the main capsule's top.
+pub fn layout(a: &Anchor, s: &Shapes) -> Shape {
+    let main = Rect::new(aligned(a.x, s.main.w, a.h), aligned(a.y, s.main.h, a.v), s.main.w, s.main.h);
+    // An island under 1 px (one that is growing out of nothing) is no island: no 1 px region, no clip.
+    let island = s.island.filter(|i| i.w >= 1.0 && i.h >= 1.0).map(|i| {
+        let gap = s.gap.unwrap_or(ISLAND_GAP);
+        Rect::new(aligned(a.x, i.w, a.h), main.y - gap - i.h, i.w, i.h)
+    });
+    Shape { main, island }
+}
+
+/// The spot's anchor on the screen (physical px). `offset` is `--dock-offset` (logical).
+pub fn spot_anchor(m: &Monitor, spot: Spot, offset: f64) -> Anchor {
+    let (s, wa) = (m.scale, m.work);
+    let o = offset * s;
+    let (left, mid, right) = (wa.x + o, wa.cx(), wa.right() - o);
+    let (bottom, top) = (wa.bottom() - o, wa.y + o);
+    // The main capsule's centre for a pair centred in the work area.
+    let side_y = wa.cy() + (ISLAND.1 + ISLAND_GAP) / 2.0 * s;
+    let (x, h, y, v) = match spot {
+        Spot::BottomLeft => (left, Align::Start, bottom, Align::End),
+        Spot::BottomMiddle => (mid, Align::Center, bottom, Align::End),
+        Spot::BottomRight => (right, Align::End, bottom, Align::End),
+        Spot::TopLeft => (left, Align::Start, top, Align::Start),
+        Spot::TopMiddle => (mid, Align::Center, top, Align::Start),
+        Spot::TopRight => (right, Align::End, top, Align::Start),
+        Spot::LeftMiddle => (left, Align::Start, side_y, Align::Center),
+        Spot::RightMiddle => (right, Align::End, side_y, Align::Center),
+    };
+    Anchor { x, y, h, v }
+}
+
+/// Whether option B's pair fits this monitor's height (STYLE: else the side spots are skipped there).
+pub fn pair_fits(m: &Monitor) -> bool {
+    PAIR_H + 2.0 * crate::glide::DEFAULT_OFFSET <= m.work.h / m.scale + 1e-9
+}
+
+/// `--dock-offset`, for checks made before the page has laid out.
+pub const DEFAULT_OFFSET: f64 = 12.0;
+
+/// The box's constant logical size (see the module header).
+pub fn box_logical(monitors: &[Monitor], margin: f64) -> (f64, f64) {
+    let narrowest = monitors.iter().map(|m| m.work.w / m.scale).fold(f64::INFINITY, f64::min);
+    let narrowest = if narrowest.is_finite() { narrowest } else { 1920.0 };
+    ((narrowest - 2.0 * margin).max(MAIN_V.0 + 2.0 * BOX_PAD).floor(), PAIR_H + 2.0 * BOX_PAD)
+}
+
+/// The box for one orientation (T14, the Lead's per-orientation box; resting RAM on m1 was 171 MB with the union box):
+/// horizontal = the union's width by `dock_h` + 2 × `BOX_PAD`; vertical = `--dock-w-vertical` + 2 × `BOX_PAD` by the
+/// union's height (the pair). Logical px.
+pub fn orientation_box(union: (f64, f64), o: Orientation, dock_h: f64) -> (f64, f64) {
+    match o {
+        Orientation::Horizontal => (union.0, (dock_h + 2.0 * BOX_PAD).min(union.1)),
+        Orientation::Vertical => ((MAIN_V.0 + 2.0 * BOX_PAD).min(union.0), union.1),
+    }
+}
+
+/// The window edges the capsules are anchored to, so the page can pin its CSS there (`right` / `bottom` instead of
+/// `left` / `top`): a resize along the other edges then moves nothing the page draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeH {
+    Left,
+    Right,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeV {
+    Top,
+    Bottom,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Pin {
+    pub h: EdgeH,
+    pub v: EdgeV,
+}
+
+pub fn pin_of(a: &Anchor) -> Pin {
+    Pin { h: if a.h == Align::End { EdgeH::Right } else { EdgeH::Left }, v: if a.v == Align::End { EdgeV::Bottom } else { EdgeV::Top } }
+}
+
+/// The window resized to `w` × `h` physical px along the edges the capsules aren't anchored to (up for bottom spots,
+/// down for top spots, inward for the side spots; centred along a centred axis), the shape unmoved on the screen.
+pub fn resized(f: &Frame, a: &Anchor, w: f64, h: f64) -> Frame {
+    let win = f.window;
+    let x = match a.h {
+        Align::Start => win.x,
+        Align::Center => (win.cx() - w / 2.0).round(),
+        Align::End => win.right() - w,
+    };
+    let y = match a.v {
+        Align::Start => win.y,
+        Align::Center => (win.cy() - h / 2.0).round(),
+        Align::End => win.bottom() - h,
+    };
+    let screen = f.shape.offset(win.x, win.y);
+    Frame { window: Rect::new(x, y, w, h), shape: screen.offset(-x, -y).clamped_into(w, h) }
+}
+
+/// The physical size of a logical box at `scale`.
+pub fn box_px(box_l: (f64, f64), scale: f64) -> (f64, f64) {
+    ((box_l.0 * scale).round(), (box_l.1 * scale).round())
+}
+
+/// The widest horizontal capsule the box holds, logical px (the page clamps to it).
+pub fn max_capsule_width(box_l: (f64, f64)) -> f64 {
+    box_l.0 - 2.0 * BOX_PAD
+}
+
+/// Where the anchor sits inside the rest box, logical px: `BOX_PAD` from the edge it aligns to, centred otherwise
+/// (the side spots' main capsule sits lower by half the island + gap, so the pair is centred in the box).
+pub fn anchor_in_box(box_l: (f64, f64), h: Align, v: Align) -> (f64, f64) {
+    let x = match h {
+        Align::Start => BOX_PAD,
+        Align::Center => box_l.0 / 2.0,
+        Align::End => box_l.0 - BOX_PAD,
+    };
+    let y = match v {
+        Align::Start => BOX_PAD,
+        Align::Center => box_l.1 / 2.0 + (ISLAND.1 + ISLAND_GAP) / 2.0,
+        Align::End => box_l.1 - BOX_PAD,
+    };
+    (x, y)
+}
+
+/// The rest window for a spot (physical screen px, integer): the box placed so the anchor sits at its fixed point,
+/// then kept inside the monitor. Independent of the capsule sizes, so a size change never moves the window.
+pub fn rest_window(m: &Monitor, spot: Spot, offset: f64, box_l: (f64, f64)) -> Rect {
+    let a = spot_anchor(m, spot, offset);
+    let (ax, ay) = anchor_in_box(box_l, a.h, a.v);
+    let (bw, bh) = ((box_l.0 * m.scale).round(), (box_l.1 * m.scale).round());
+    Rect::new((a.x - ax * m.scale).round(), (a.y - ay * m.scale).round(), bw, bh).clamped_into(&m.bounds).round()
+}
+
+/// The spot's anchor relative to a window at `win` (logical px at `scale`), for the page.
+pub fn window_anchor(screen: &Anchor, win: &Rect, scale: f64) -> Anchor {
+    Anchor { x: (screen.x - win.x) / scale, y: (screen.y - win.y) / scale, ..*screen }
+}
+
+/// A frame to apply: the window (physical screen px, integer) and the shape inside it (window-relative physical px,
+/// integer).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub window: Rect,
+    pub shape: Shape,
+}
+
+/// The shape (logical, window-relative) for these sizes at this anchor, as physical px inside a `win` window.
+pub fn shape_in_window(anchor: &Anchor, sizes: &Shapes, scale: f64, win: &Rect) -> Shape {
+    layout(anchor, sizes).scaled(scale).round().clamped_into(win.w, win.h)
+}
+
+/// The rest frame at a placement: window (the spot orientation's box), anchor (window-relative logical) and shape.
+/// `union` is [`box_logical`]; `dock_h` the horizontal dock's height.
+pub fn rest_frame(m: &Monitor, spot: Spot, offset: f64, union: (f64, f64), dock_h: f64, sizes: &Shapes) -> (Frame, Anchor) {
+    let win = rest_window(m, spot, offset, orientation_box(union, spot.orientation(), dock_h));
+    let anchor = window_anchor(&spot_anchor(m, spot, offset), &win, m.scale);
+    (Frame { window: win, shape: shape_in_window(&anchor, sizes, m.scale, &win) }, anchor)
+}
+
+/// A same-monitor glide frame at eased progress `e`: window and shape on the same curve (same box size), so the
+/// window-relative shape is the interpolation of the two ends' window-relative shapes.
+pub fn same_monitor_frame(from: &Frame, to: &Frame, e: f64) -> Frame {
+    let win = Rect::lerp(from.window, to.window, e).round();
+    let screen = Shape::lerp(&from.shape.offset(from.window.x, from.window.y), &to.shape.offset(to.window.x, to.window.y), e);
+    Frame { window: win, shape: screen.offset(-win.x, -win.y).round().clamped_into(win.w, win.h) }
+}
+
+/// A monitor-crossing frame at linear progress `p` (eased `e`) with the window at `scale_now` (its DPI right now).
+/// The box is centred on the shape (T12), blended from the start window over the first `CROSS_FADE.0` and into the
+/// target window over the last part (both only while the box has that end's size, i.e. on that side of the DPI
+/// switch), so neither end jumps.
+pub fn crossing_frame(from: &Frame, to: &Frame, p: f64, e: f64, box_l: (f64, f64), scale_now: f64, dest: &Rect) -> Frame {
+    let screen = Shape::lerp(&from.shape.offset(from.window.x, from.window.y), &to.shape.offset(to.window.x, to.window.y), e);
+    let b = screen.bounds();
+    let (bw, bh) = ((box_l.0 * scale_now).round(), (box_l.1 * scale_now).round());
+    let centred = Rect::new(b.cx() - bw / 2.0, b.cy() - bh / 2.0, bw, bh);
+    // Once the content is hidden, the box moves onto the destination monitor as far as it can while still holding the
+    // capsules, so Windows switches its DPI early in the hidden stretch (a box left centred on a capsule near the
+    // monitor boundary could straddle it to the end: measured "DPI change: p=1.00" with the pair).
+    let onto = toward(dest, &b, bw, bh);
+    let mid = if p < CROSS_FADE.0 { centred } else { Rect::lerp(centred, onto, smooth((p - CROSS_FADE.0) / CROSS_SHIFT)) };
+    let same = |w: &Rect| (w.w - bw).abs() < 0.5 && (w.h - bh).abs() < 0.5;
+    let win = if p < CROSS_FADE.0 && same(&from.window) {
+        Rect::lerp(from.window, centred, smooth(p / CROSS_FADE.0))
+    } else if p > CROSS_FADE.1 && same(&to.window) {
+        Rect::lerp(mid, to.window, smooth((p - CROSS_FADE.1) / (1.0 - CROSS_FADE.1)))
+    } else {
+        mid
+    };
+    // Whatever the blend, the window holds the capsules (with 2 px of room) wherever it is big enough to.
+    let win = contain(&win, &b).round();
+    Frame { window: win, shape: screen.offset(-win.x, -win.y).round().clamped_into(win.w, win.h) }
+}
+
+/// `win` moved as little as possible so it contains `shape` with 2 px of room, on each axis where it is big enough.
+pub fn contain(win: &Rect, shape: &Rect) -> Rect {
+    let axis = |p: f64, len: f64, s_lo: f64, s_len: f64| {
+        let (lo, hi) = (s_lo + s_len + 2.0 - len, s_lo - 2.0);
+        if lo <= hi { p.clamp(lo, hi) } else { p }
+    };
+    Rect { x: axis(win.x, win.w, shape.x, shape.w), y: axis(win.y, win.h, shape.y, shape.h), ..*win }
+}
+
+/// How long (linear progress) the crossing box takes to move onto the destination monitor, after `CROSS_FADE.0`.
+pub const CROSS_SHIFT: f64 = 0.18;
+
+/// A `w` × `h` box as far inside `monitor` as possible while still containing `shape` (where it can).
+pub fn toward(monitor: &Rect, shape: &Rect, w: f64, h: f64) -> Rect {
+    let axis = |m_lo: f64, m_len: f64, s_lo: f64, s_len: f64, len: f64| {
+        let inside = if len <= m_len { (s_lo + s_len / 2.0 - len / 2.0).clamp(m_lo, m_lo + m_len - len) } else { m_lo + (m_len - len) / 2.0 };
+        // 2 px of room around the capsules, so rounding the window never clips them.
+        let (lo, hi) = (s_lo + s_len + 2.0 - len, s_lo - 2.0);
+        if lo <= hi { inside.clamp(lo, hi) } else { inside }
+    };
+    Rect::new(axis(monitor.x, monitor.w, shape.x, shape.w, w), axis(monitor.y, monitor.h, shape.y, shape.h, h), w, h)
+}
+
+fn smooth(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The page's content opacity during a glide at linear progress `p` (crossings only; 1 otherwise).
+pub fn content_opacity(cross: bool, p: f64) -> f64 {
+    let (a, b) = CROSS_FADE;
+    if !cross || p >= 1.0 {
+        1.0
+    } else if p < a {
+        1.0 - p / a
+    } else if p < b {
+        0.0
+    } else {
+        ((p - b) / (1.0 - b)).min(1.0)
+    }
+}
+
+/// Region readback points for a window-relative shape: points that must be inside (each capsule's centre and both
+/// round ends) and, when the island is clear of the main capsule, one in the gap that must be outside.
+pub type Point = (f64, f64);
+
+pub fn probe_points(shape: &Shape) -> (Vec<Point>, Option<Point>) {
+    let mut inside = Vec::new();
+    for c in shape.capsules() {
+        if c.w < 2.0 || c.h < 2.0 {
+            continue;
+        }
+        let r = c.w.min(c.h) / 2.0;
+        inside.push((c.cx().floor(), c.cy().floor()));
+        if c.h >= c.w {
+            inside.push((c.cx().floor(), (c.y + r).floor()));
+            inside.push((c.cx().floor(), (c.bottom() - r - 1.0).floor()));
+        } else {
+            inside.push(((c.x + r).floor(), c.cy().floor()));
+            inside.push(((c.right() - r - 1.0).floor(), c.cy().floor()));
+        }
+    }
+    let gap = shape.island.and_then(|i| {
+        let m = shape.main;
+        (m.y - i.bottom() >= 3.0).then(|| (m.cx().floor(), ((i.bottom() + m.y) / 2.0).floor()))
+    });
+    (inside, gap)
+}
+
+/// (count, p50, p95, max) of a list of samples.
+pub fn summary(samples: &[f64]) -> (usize, f64, f64, f64) {
+    if samples.is_empty() {
+        return (0, 0.0, 0.0, 0.0);
+    }
+    let mut v = samples.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+    (v.len(), at(0.5), at(0.95), *v.last().unwrap_or(&0.0))
+}
+
+/// A readback disagreement: what we set vs what the window, the region or the backdrop clip reports.
+pub fn mismatch(want: &Rect, got: &Rect, tolerance: f64) -> bool {
+    (want.x - got.x).abs() > tolerance || (want.y - got.y).abs() > tolerance || (want.w - got.w).abs() > tolerance || (want.h - got.h).abs() > tolerance
+}
+
+/// The monitor a window is on, as Windows decides it for DPI: the one it overlaps most (index into `monitors`).
+pub fn monitor_of(window: &Rect, monitors: &[Monitor]) -> Option<usize> {
+    let overlap = |m: &Monitor| {
+        let w = (window.right().min(m.bounds.right()) - window.x.max(m.bounds.x)).max(0.0);
+        let h = (window.bottom().min(m.bounds.bottom()) - window.y.max(m.bounds.y)).max(0.0);
+        w * h
+    };
+    monitors.iter().enumerate().map(|(i, m)| (i, overlap(m))).filter(|(_, a)| *a > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+}
+
+/// What a `place` request does (T14 review fix 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartAction {
+    /// Already there at rest, or a glide is already heading there: nothing (a repeated `place` can't restart it).
+    Ignore,
+    /// The dock is hidden: jump.
+    Jump,
+    /// Glide; `cross` when the window is on another monitor or at another DPI than the destination now (a retarget
+    /// back after a DPI switch is a crossing, with the content fade, not a same-monitor glide between boxes of
+    /// different sizes).
+    Glide { cross: bool },
+}
+
+/// The pure `place` decision. `heading`: the destination of the glide in flight. `window_monitor` / `window_scale`:
+/// where the window is right now (`monitor_of` its rect, its DPI); `to_monitor` / `to_scale`: the destination's.
+#[allow(clippy::too_many_arguments)]
+pub fn start_action(to: &Placement, at_rest: &Placement, heading: Option<&Placement>, visible: bool, window_monitor: Option<usize>, window_scale: f64, to_monitor: usize, to_scale: f64) -> StartAction {
+    match heading {
+        Some(h) if h == to => return StartAction::Ignore,
+        None if to == at_rest => return StartAction::Ignore,
+        _ => {}
+    }
+    if !visible {
+        return StartAction::Jump;
+    }
+    StartAction::Glide { cross: window_monitor != Some(to_monitor) || (window_scale - to_scale).abs() > 1e-9 }
+}
+
+/// Calls that arrive while the engine is out of its cell (a Win32 call re-entered the main thread): the latest
+/// sizes per orientation and the latest move request, replayed once the engine is back (T14 review fix 3).
+#[derive(Debug, PartialEq)]
+pub struct Deferred<R> {
+    pub shapes: [Option<Shapes>; 2],
+    pub request: Option<R>,
+    pub rescale: bool,
+}
+
+impl<R> Deferred<R> {
+    pub const fn new() -> Self {
+        Deferred { shapes: [None, None], request: None, rescale: false }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.shapes.iter().all(Option::is_none) && self.request.is_none() && !self.rescale
+    }
+    pub fn take(&mut self) -> Deferred<R> {
+        std::mem::replace(self, Deferred::new())
+    }
+}
+
+/// The `dock-placement` event payload (see the handoff for the contract).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacementEvent {
+    /// Grows with every event; apply only newer ones.
+    pub seq: u64,
+    /// `layout` (first layout, display change: a jump), `start`, `move` (window-relative shapes changed), `end`.
+    pub phase: &'static str,
+    pub monitor: String,
+    pub spot: Spot,
+    pub orientation: Orientation,
+    /// 0 at `start`, the frame's linear progress on `move`, 1 at `end` / `layout`.
+    pub progress: f64,
+    /// Glide duration (ms) on `start`.
+    pub ms: f64,
+    /// Crossing monitors (the page hides its content around the DPI switch: `contentOpacity`).
+    pub cross: bool,
+    pub content_opacity: f64,
+    /// The window-relative capsules now (logical px). On `move` the page draws exactly these.
+    pub shapes: Shape,
+    /// The anchor for the page's own layout at rest (`layout` and `end`; on `start`, the destination's).
+    pub anchor: Anchor,
+    /// The CSS edges to pin the capsules to now (see [`Pin`]).
+    pub pin: Pin,
+    /// The window's current size (logical px) and the widest horizontal capsule (the union box's).
+    pub box_width: f64,
+    pub box_height: f64,
+    pub max_width: f64,
+}
+
+#[cfg(windows)]
+#[allow(unused_imports)] // for search.rs `place` (handoff request 0)
+pub use win::capsule_on_screen;
+#[cfg(windows)]
+pub use win::{dock_scale_changed, display_event, layout_window, readback_count, request, set_shapes, snapshot, test_steps_done};
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use crate::config::log;
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use tauri::{AppHandle, Emitter};
+    use win32::Win32::Foundation::{HWND, RECT};
+    use win32::Win32::Graphics::Dwm::DwmFlush;
+    use win32::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetRgnBox, GetWindowRgn, HRGN, PtInRegion, RGN_OR, SetWindowRgn};
+    use win32::Win32::UI::HiDpi::GetDpiForWindow;
+    use win32::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
+
+    /// Glides finished so far (the place test waits on it) and readback mismatches seen (place test only).
+    static GLIDES_DONE: AtomicUsize = AtomicUsize::new(0);
+    static MISMATCHES: AtomicUsize = AtomicUsize::new(0);
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    /// A landing or a jump happened: re-decide pill / hidden for the dock's monitor once the engine is back.
+    static REDECIDE: AtomicBool = AtomicBool::new(false);
+    /// A display change arrived during a glide: re-lay out when it ends.
+    static RELAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
+    /// The last placement event (for `get_dock_layout`), any thread.
+    static SNAPSHOT: Mutex<Option<PlacementEvent>> = Mutex::new(None);
+
+    /// The visible dock (the bounds of its capsules) on the screen, physical px, as last applied.
+    static ON_SCREEN: Mutex<Option<Rect>> = Mutex::new(None);
+
+    /// Where the dock's glass is on the screen now (physical px; both capsules' bounds), any thread. The dock *window*
+    /// is a much larger box since T14, so anything placed relative to the dock (the search panel) must use this, not
+    /// the window's rect.
+    #[allow(dead_code)] // requested for search.rs `place` (handoff request 0)
+    pub fn capsule_on_screen() -> Option<Rect> {
+        *ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// (glides finished, readback checks, mismatching checks).
+    pub fn test_steps_done() -> usize {
+        GLIDES_DONE.load(Ordering::SeqCst)
+    }
+    pub fn readback_count() -> (usize, usize) {
+        (CHECKS.load(Ordering::SeqCst), MISMATCHES.load(Ordering::SeqCst))
+    }
+    pub fn snapshot() -> Option<PlacementEvent> {
+        SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The glide in flight (main thread only).
+    struct Glide {
+        id: u64,
+        to: Placement,
+        from: Frame,
+        cross: bool,
+        /// Orientation (or box) change: the window is the union box during the glide, resized at the start and on
+        /// landing along the edges the capsules aren't anchored to.
+        morph: bool,
+        /// The logical box the glide's frames use (the union for a morph, else the destination orientation's).
+        box_l: (f64, f64),
+        ms: f64,
+        start: Instant,
+        last_frame: Option<Instant>,
+        frame_ms: Vec<f64>,
+        apply_ms: Vec<f64>,
+        region_updates: usize,
+        mismatches: usize,
+        notes: Vec<String>,
+        dpi_changes: Vec<String>,
+        done: Arc<AtomicBool>,
+        label: String,
+    }
+
+    struct Engine {
+        app: AppHandle,
+        hwnd: isize,
+        monitors: Vec<Monitor>,
+        /// The union box (logical): the largest window ever needed (a morph); each orientation rests in its own box.
+        box_l: (f64, f64),
+        dock_h: f64,
+        /// CSS pin edges for the page right now.
+        pin: Pin,
+        offset: f64,
+        margin: f64,
+        placement: Placement,
+        /// Window-relative anchor (logical) at rest.
+        anchor: Anchor,
+        /// The page's live sizes per orientation (index: horizontal 0, vertical 1).
+        sizes: [Shapes; 2],
+        applied: Option<Frame>,
+        /// The last window-relative shape the page was told about (logical), to emit `move` only on change.
+        told: Option<Shape>,
+        glide: Option<Glide>,
+        next_glide: u64,
+        /// Readback after every apply (DRIFTBAR_PLACE_TEST=1).
+        checking: bool,
+        rest_logged: bool,
+    }
+
+    thread_local! {
+        static ENGINE: RefCell<Option<Engine>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `f` on the engine with it **taken out** of its cell: Win32 calls inside (SetWindowPos → WM_DPICHANGED →
+    /// tao → Tauri handlers) can re-enter this thread, and they then find no engine instead of a held borrow.
+    fn with_engine<R>(f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
+        let mut e = ENGINE.with(|c| c.borrow_mut().take())?;
+        let app = e.app.clone();
+        let r = f(&mut e);
+        ENGINE.with(|c| *c.borrow_mut() = Some(e));
+        after_engine(&app);
+        Some(r)
+    }
+
+    thread_local! {
+        static DEFERRED: RefCell<Deferred<Placement>> = const { RefCell::new(Deferred::new()) };
+    }
+
+    /// The engine is out of its cell (a nested call from inside a Win32 call)?
+    fn engine_busy() -> bool {
+        ENGINE.with(|c| c.borrow().is_none()) && LAID_OUT.load(Ordering::SeqCst)
+    }
+
+    /// Set once `layout_window` created the engine (before that, calls are simply too early, not nested).
+    static LAID_OUT: AtomicBool = AtomicBool::new(false);
+
+    /// Once the engine is back: replay what was deferred, then the mode re-decide after a landing or a jump.
+    fn after_engine(app: &AppHandle) {
+        let d = DEFERRED.with(|d| d.borrow_mut().take());
+        if !d.is_empty() {
+            log("placement: replaying calls that arrived while the engine was busy");
+            for (i, s) in d.shapes.into_iter().enumerate() {
+                if let Some(s) = s {
+                    set_shapes(if i == 0 { Orientation::Horizontal } else { Orientation::Vertical }, s);
+                }
+            }
+            if d.rescale {
+                dock_scale_changed(app);
+            }
+            if let Some(p) = d.request {
+                start(app, p);
+            }
+        }
+        if REDECIDE.swap(false, Ordering::SeqCst) && !crate::place_test_enabled() {
+            // The dock may now be on another monitor: re-decide pill / hidden from the foreground window there.
+            let fg = crate::windows::current_foreground();
+            crate::update_dock_state(app, |s| s.foreground(fg));
+        }
+    }
+
+    fn idx(o: Orientation) -> usize {
+        match o {
+            Orientation::Horizontal => 0,
+            Orientation::Vertical => 1,
+        }
+    }
+
+    fn hwnd_of(raw: isize) -> HWND {
+        HWND(raw as *mut _)
+    }
+
+    fn dpi_scale(hwnd: HWND) -> f64 {
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 }
+    }
+
+    fn rect_of(r: RECT) -> Rect {
+        Rect::new(r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64)
+    }
+
+    fn win_rect(r: &Rect) -> crate::windows::Rect {
+        crate::windows::Rect { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 }
+    }
+
+    fn round_rgn(c: &Rect) -> HRGN {
+        let (x, y, w, h) = (c.x as i32, c.y as i32, c.w as i32, c.h as i32);
+        let d = w.min(h);
+        // +1: region right/bottom edges are exclusive (as M1's set_dock_shape).
+        unsafe { CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, d, d) }
+    }
+
+    /// The window region for a shape: the RGN_OR union of its capsules (DECISIONS #35). The caller owns it.
+    pub(super) fn region(shape: &Shape) -> HRGN {
+        let rgn = round_rgn(&shape.main);
+        if let Some(i) = shape.island {
+            let island = round_rgn(&i);
+            unsafe {
+                let _ = CombineRgn(Some(rgn), Some(rgn), Some(island), RGN_OR);
+                let _ = DeleteObject(island.into());
+            }
+        }
+        rgn
+    }
+
+    impl Engine {
+        fn monitor_index(&self, id: &str) -> Option<usize> {
+            self.monitors.iter().position(|m| m.id == id)
+        }
+
+        fn scale(&self) -> f64 {
+            dpi_scale(hwnd_of(self.hwnd))
+        }
+
+        /// The sizes to place at the destination: the page's live ones for that orientation.
+        fn sizes_for(&self, o: Orientation) -> Shapes {
+            self.sizes[idx(o)]
+        }
+
+        fn rest(&self, p: &Placement) -> (Frame, Anchor, f64) {
+            let i = self.monitor_index(&p.monitor).unwrap_or(0);
+            let m = &self.monitors[i];
+            let (f, a) = rest_frame(m, p.spot, self.offset, self.box_l, self.dock_h, &self.sizes_for(p.orientation));
+            (f, a, m.scale)
+        }
+
+        /// Applies a frame: region and clips if the shape changed, then the window if it moved or resized. Returns 1
+        /// if the region was updated. No engine borrow is held (see `with_engine`).
+        fn apply(&mut self, f: Frame) -> usize {
+            let hwnd = hwnd_of(self.hwnd);
+            let shape_changed = self.applied.is_none_or(|l| l.shape != f.shape);
+            let moved = self.applied.is_none_or(|l| l.window != f.window);
+            let sized = self.applied.is_none_or(|l| l.window.w != f.window.w || l.window.h != f.window.h);
+            if shape_changed {
+                unsafe {
+                    // The system owns the region after SetWindowRgn.
+                    SetWindowRgn(hwnd, Some(region(&f.shape)), true);
+                }
+                let m = f.shape.main;
+                crate::backdrop::set_shape(m.x as f32, m.y as f32, m.w as f32, m.h as f32);
+                crate::backdrop::set_island(f.shape.island.map(|i| (i.x as f32, i.y as f32, i.w as f32, i.h as f32)));
+            }
+            if moved {
+                let w = f.window;
+                let flags: SET_WINDOW_POS_FLAGS = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | if sized { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOSIZE };
+                unsafe {
+                    let _ = SetWindowPos(hwnd, None, w.x as i32, w.y as i32, w.w as i32, w.h as i32, flags);
+                }
+            }
+            self.applied = Some(f);
+            *ON_SCREEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(f.shape.bounds().offset(f.window.x, f.window.y));
+            usize::from(shape_changed)
+        }
+
+        /// Applies `make(scale)`, and again at the new scale if Windows switched the window's DPI inside the move.
+        /// Returns (frame applied, region updates, the DPI switch if any).
+        fn apply_dpi_safe(&mut self, make: impl Fn(&Engine, f64) -> Frame) -> (Frame, usize, Option<(f64, f64)>) {
+            let s0 = self.scale();
+            let f = make(self, s0);
+            let mut n = self.apply(f);
+            let s1 = self.scale();
+            if s1 != s0 {
+                self.applied = None; // force size, region and clips
+                let f2 = make(self, s1);
+                n += self.apply(f2);
+                return (f2, n, Some((s0, s1)));
+            }
+            (f, n, None)
+        }
+
+        /// What the window, its region and the backdrop clips report back, compared with `f`.
+        fn readback(&self, f: &Frame) -> Vec<String> {
+            let hwnd = hwnd_of(self.hwnd);
+            let mut notes = Vec::new();
+            let mut wr = RECT::default();
+            let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
+            let got = rect_of(wr);
+            if mismatch(&f.window, &got, 0.5) {
+                notes.push(format!("window want {:?} got {:?}", f.window, got));
+            }
+            unsafe {
+                let rgn = CreateRectRgn(0, 0, 0, 0);
+                if GetWindowRgn(hwnd, rgn).0 != 0 {
+                    let mut rr = RECT::default();
+                    GetRgnBox(rgn, &mut rr);
+                    let rgot = rect_of(rr);
+                    if mismatch(&f.shape.bounds(), &rgot, 1.0) {
+                        notes.push(format!("region box want {:?} got {:?}", f.shape.bounds(), rgot));
+                    }
+                    let (inside, gap) = probe_points(&f.shape);
+                    for (x, y) in inside {
+                        if !PtInRegion(rgn, x as i32, y as i32).as_bool() {
+                            notes.push(format!("region misses capsule point ({x:.0},{y:.0})"));
+                        }
+                    }
+                    if let Some((x, y)) = gap
+                        && PtInRegion(rgn, x as i32, y as i32).as_bool()
+                    {
+                        notes.push(format!("region covers the gap at ({x:.0},{y:.0})"));
+                    }
+                } else {
+                    notes.push("no window region".into());
+                }
+                let _ = DeleteObject(rgn.into());
+            }
+            if let Some((x, y, w, h)) = crate::backdrop::shape() {
+                let got = Rect::new(x as f64, y as f64, w as f64, h as f64);
+                if mismatch(&f.shape.main, &got, 0.5) {
+                    notes.push(format!("main clip want {:?} got {:?}", f.shape.main, got));
+                }
+            }
+            if let Some((x, y, w, h)) = crate::backdrop::island_shape() {
+                let got = Rect::new(x as f64, y as f64, w as f64, h as f64);
+                let want = f.shape.island.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                if mismatch(&want, &got, 0.5) {
+                    notes.push(format!("island clip want {:?} got {:?}", want, got));
+                }
+            } else if f.shape.island.is_some() && crate::backdrop::shape().is_some() {
+                notes.push("island has no backdrop sprite".into());
+            }
+            notes
+        }
+
+        /// Counts a readback in the place test. Returns the notes.
+        fn check(&self, f: &Frame) -> Vec<String> {
+            if !self.checking {
+                return Vec::new();
+            }
+            let notes = self.readback(f);
+            CHECKS.fetch_add(1, Ordering::SeqCst);
+            if !notes.is_empty() {
+                MISMATCHES.fetch_add(1, Ordering::SeqCst);
+            }
+            notes
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn event(&mut self, phase: &'static str, progress: f64, ms: f64, cross: bool, opacity: f64, anchor: Anchor, target: &Placement) -> PlacementEvent {
+            let scale = self.scale();
+            let shapes = self.applied.map(|f| f.shape.scaled(1.0 / scale)).unwrap_or(Shape::one(Rect::new(0.0, 0.0, 0.0, 0.0)));
+            self.told = Some(shapes);
+            let ev = PlacementEvent {
+                seq: SEQ.fetch_add(1, Ordering::SeqCst) + 1,
+                phase,
+                monitor: target.monitor.clone(),
+                spot: target.spot,
+                orientation: target.orientation,
+                progress,
+                ms,
+                cross,
+                content_opacity: opacity,
+                shapes,
+                anchor,
+                pin: self.pin,
+                box_width: self.applied.map_or(0.0, |f| f.window.w / scale),
+                box_height: self.applied.map_or(0.0, |f| f.window.h / scale),
+                max_width: max_capsule_width(self.box_l),
+            };
+            if phase != "move" {
+                *SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ev.clone());
+            }
+            ev
+        }
+
+        fn landed(&self) {
+            let m = self.monitor_index(&self.placement.monitor).map(|i| self.monitors[i].bounds);
+            crate::windows::set_dock_monitor(m.map(|b| win_rect(&b)));
+            REDECIDE.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn emit(app: &AppHandle, ev: PlacementEvent) {
+        let _ = app.emit_to("dock", "dock-placement", ev);
+    }
+
+    /// Sizes and places the dock window at its first placement (M1's: the primary monitor's bottom middle) and sets
+    /// up the engine. Main thread (`layout_dock`). Returns the first `layout` event (the page's layout).
+    pub fn layout_window(app: &AppHandle, hwnd: isize, dock_h: f64, offset: f64, margin: f64) -> Result<PlacementEvent, String> {
+        let monitors = crate::windows::monitors();
+        let home = crate::dock_state::home(&monitors).ok_or("no monitors")?;
+        let box_l = box_logical(&monitors, margin);
+        let checking = crate::place_test_enabled();
+        let sizes = [Shapes::one(max_capsule_width(box_l).min(dock_h * 4.0), dock_h), Shapes::pair()];
+        let anchor = Anchor { x: 0.0, y: 0.0, h: Align::Center, v: Align::End };
+        let pin = pin_of(&anchor);
+        let mut e = Engine { app: app.clone(), hwnd, monitors, box_l, dock_h, pin, offset, margin, placement: home.clone(), anchor, sizes, applied: None, told: None, glide: None, next_glide: 0, checking, rest_logged: false };
+        for (i, m) in e.monitors.iter().enumerate() {
+            log(&format!("placement: m{i} {} bounds {:?} work {:?} scale {} primary {}", m.id, m.bounds, m.work, m.scale, m.primary));
+        }
+        e.apply_dpi_safe(|e, _| e.rest(&e.placement).0);
+        let (f, a, _) = e.rest(&home);
+        e.anchor = a;
+        e.pin = pin_of(&a);
+        log(&format!("placement: union box {}x{} logical, horizontal box {:?}, vertical box {:?} (max horizontal capsule {}); window {:?} at {} {}", box_l.0, box_l.1, orientation_box(box_l, Orientation::Horizontal, dock_h), orientation_box(box_l, Orientation::Vertical, dock_h), max_capsule_width(box_l), f.window, home.monitor, home.spot.name()));
+        e.landed();
+        let ev = e.event("layout", 1.0, 0.0, false, 1.0, a, &home.clone());
+        REDECIDE.store(false, Ordering::SeqCst); // the first layout: the mode was decided at launch
+        ENGINE.with(|c| *c.borrow_mut() = Some(e));
+        LAID_OUT.store(true, Ordering::SeqCst);
+        Ok(ev)
+    }
+
+    /// The page's capsule sizes for an orientation (main thread). At rest in that orientation they are applied at
+    /// once (region and clips only; the window never moves for a size change). During a glide they become the
+    /// destination's sizes from the next frame on.
+    pub fn set_shapes(orientation: Orientation, shapes: Shapes) {
+        if engine_busy() {
+            DEFERRED.with(|d| d.borrow_mut().shapes[idx(orientation)] = Some(shapes));
+            return;
+        }
+        with_engine(|e| {
+            e.sizes[idx(orientation)] = shapes;
+            if e.glide.is_some() || orientation != e.placement.orientation {
+                return;
+            }
+            let Some(cur) = e.applied else { return };
+            let scale = e.scale();
+            let f = Frame { window: cur.window, shape: shape_in_window(&e.anchor, &shapes, scale, &cur.window) };
+            e.apply(f);
+            let notes = e.check(&f);
+            if !notes.is_empty() {
+                log(&format!("placement: readback mismatch after a page shape: {}", notes.join("; ")));
+            }
+            if !e.rest_logged && shapes.main.w > 0.0 {
+                e.rest_logged = true;
+                let screen = f.shape.main.offset(f.window.x, f.window.y);
+                log(&format!("placement: first page shape {}x{} logical; window {:?}; capsule on screen {:?}", shapes.main.w, shapes.main.h, f.window, screen));
+            }
+        });
+    }
+
+    /// Asks for a move to `want` (any thread). Glides when the dock is visible; jumps when it is hidden.
+    pub fn request(app: &AppHandle, want: Placement) {
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || start(&a, want));
+    }
+
+    fn start(app: &AppHandle, want: Placement) {
+        if engine_busy() {
+            DEFERRED.with(|d| d.borrow_mut().request = Some(want));
+            return;
+        }
+        let started = with_engine(|e| {
+            refresh_monitors(e, "glide start");
+            let to = crate::dock_state::resolve(&want, &e.monitors)?;
+            if to != want {
+                log(&format!("placement: asked for {} {} -> {} {}", want.monitor, want.spot.name(), to.monitor, to.spot.name()));
+            }
+            let visible = unsafe { IsWindowVisible(hwnd_of(e.hwnd)) }.as_bool();
+            let from = e.applied?;
+            let to_mon = e.monitor_index(&to.monitor)?;
+            let from_mon = monitor_of(&from.window, &e.monitors);
+            let action = start_action(&to, &e.placement, e.glide.as_ref().map(|g| &g.to), visible, from_mon, e.scale(), to_mon, e.monitors[to_mon].scale);
+            let cross = match action {
+                StartAction::Ignore => return None,
+                StartAction::Jump => {
+                    if let Some(old) = e.glide.take() {
+                        old.done.store(true, Ordering::SeqCst);
+                    }
+                    jump(e, to, "end");
+                    GLIDES_DONE.fetch_add(1, Ordering::SeqCst);
+                    return None;
+                }
+                StartAction::Glide { cross } => cross,
+            };
+            if let Some(old) = e.glide.take() {
+                old.done.store(true, Ordering::SeqCst);
+                log(&format!("placement: glide {} retargeted", old.label));
+            }
+            // A box change (horizontal <-> vertical): grow the window to the union box first, along the edges the
+            // capsules aren't anchored to, with the page pinned to the anchored ones.
+            let scale = e.scale();
+            let dest_box = orientation_box(e.box_l, to.orientation, e.dock_h);
+            let same_size = |w: &Rect, b: (f64, f64)| (w.w / scale - b.0).abs() < 1.0 && (w.h / scale - b.1).abs() < 1.0;
+            // Crossings use the union box too: with the small orientation boxes the window followed the capsule over
+            // the monitor boundary at p 0.06-0.10, before the content had faded out (T14 place test); the union box
+            // keeps the switch inside the hidden stretch (p 0.28-0.39 measured).
+            let morph = cross || !same_size(&from.window, dest_box);
+            let mut from = from;
+            if morph && !same_size(&from.window, e.box_l) {
+                let (uw, uh) = box_px(e.box_l, scale);
+                let anchor = e.anchor;
+                let grown = resized(&from, &anchor, uw, uh);
+                e.apply(grown);
+                from = grown;
+            }
+            let glide_box = if morph { e.box_l } else { dest_box };
+            e.next_glide += 1;
+            let done = Arc::new(AtomicBool::new(false));
+            let label = format!("m{} {} -> m{} {}", from_mon.map_or("?".into(), |i| i.to_string()), e.placement.spot.name(), to_mon, to.spot.name());
+            let (_, to_anchor, _) = e.rest(&to);
+            e.glide = Some(Glide {
+                id: e.next_glide,
+                to: to.clone(),
+                from,
+                cross,
+                morph,
+                box_l: glide_box,
+                ms: GLIDE_MS,
+                start: Instant::now(),
+                last_frame: None,
+                frame_ms: Vec::new(),
+                apply_ms: Vec::new(),
+                region_updates: 0,
+                mismatches: 0,
+                notes: Vec::new(),
+                dpi_changes: Vec::new(),
+                done: done.clone(),
+                label,
+            });
+            e.pin = pin_of(&e.anchor);
+            let ev = e.event("start", 0.0, GLIDE_MS, cross, 1.0, to_anchor, &to);
+            Some((e.next_glide, done, ev))
+        })
+        .flatten();
+        let Some((id, done, ev)) = started else { return };
+        emit(app, ev);
+        let app = app.clone();
+        std::thread::Builder::new().name("driftbar-glide".into()).spawn(move || pace(app, id, done)).ok();
+    }
+
+    /// The pacing thread of one glide: one main-thread frame per DwmFlush (sleep fallback if it returns early), never
+    /// more than one queued. Ends with the glide.
+    fn pace(app: AppHandle, id: u64, done: Arc<AtomicBool>) {
+        let pending = Arc::new(AtomicBool::new(false));
+        let t0 = Instant::now();
+        let mut last = Instant::now();
+        while !done.load(Ordering::SeqCst) {
+            let ok = unsafe { DwmFlush() }.is_ok();
+            let dt = last.elapsed().as_secs_f64() * 1000.0;
+            if !ok || dt < 4.0 {
+                std::thread::sleep(Duration::from_micros(((16.67 - dt).max(0.0) * 1000.0) as u64));
+            }
+            last = Instant::now();
+            if done.load(Ordering::SeqCst) {
+                break;
+            }
+            if t0.elapsed() > Duration::from_secs(3) {
+                log("placement: ERROR a glide ran over 3 s; finishing it");
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || tick(&a, id, true));
+                break;
+            }
+            if pending.swap(true, Ordering::SeqCst) {
+                continue; // the main thread hasn't run the previous frame yet
+            }
+            let (a, pnd) = (app.clone(), pending.clone());
+            let _ = app.run_on_main_thread(move || {
+                tick(&a, id, false);
+                pnd.store(false, Ordering::SeqCst);
+            });
+        }
+    }
+
+    /// One main-thread frame of glide `id`.
+    fn tick(app: &AppHandle, id: u64, force_end: bool) {
+        let out = with_engine(|e| {
+            let mut g = e.glide.take()?;
+            if g.id != id {
+                e.glide = Some(g);
+                return None;
+            }
+            let now = Instant::now();
+            let p = if force_end { 1.0 } else { (now.duration_since(g.start).as_secs_f64() * 1000.0 / g.ms).min(1.0) };
+            if let Some(l) = g.last_frame {
+                g.frame_ms.push(now.duration_since(l).as_secs_f64() * 1000.0);
+            }
+            g.last_frame = Some(now);
+            let eased = ease(p);
+            let t0 = Instant::now();
+            let (f, n, dpi) = if p >= 1.0 {
+                let to = g.to.clone();
+                e.apply_dpi_safe(move |e, _| e.rest(&to).0)
+            } else {
+                let (from, to, cross, morph, box_l) = (g.from, g.to.clone(), g.cross, g.morph, g.box_l);
+                e.apply_dpi_safe(move |e, scale| {
+                    let (rest, anchor, to_scale) = e.rest(&to);
+                    // A morph glides between union boxes: the destination's rest box grown the same way it will
+                    // shrink back on landing.
+                    let target = if morph {
+                        let (uw, uh) = box_px(box_l, to_scale);
+                        resized(&rest, &anchor, uw, uh)
+                    } else {
+                        rest
+                    };
+                    let dest = e.monitor_index(&to.monitor).map_or(target.window, |i| e.monitors[i].bounds);
+                    if cross { crossing_frame(&from, &target, p, eased, box_l, scale, &dest) } else { same_monitor_frame(&from, &target, eased) }
+                })
+            };
+            g.apply_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            g.region_updates += n;
+            if let Some((s0, s1)) = dpi {
+                g.dpi_changes.push(format!("p={p:.2} scale {s0}->{s1}"));
+            }
+            let notes = e.check(&f);
+            if !notes.is_empty() {
+                g.mismatches += 1;
+                if g.notes.len() < 4 {
+                    g.notes.push(format!("p={p:.2}: {}", notes.join("; ")));
+                }
+            }
+            // The page pins to the start's edges for the grow, to the destination's for the shrink on landing.
+            e.pin = if p < 0.5 { e.pin } else { pin_of(&e.rest(&g.to).1) };
+            if p < 1.0 {
+                let scale = e.scale();
+                let now_shape = f.shape.scaled(1.0 / scale);
+                let changed = e.told != Some(now_shape) || g.cross || g.morph;
+                let ev = changed.then(|| {
+                    let (to, anchor) = (g.to.clone(), e.anchor);
+                    e.event("move", p, g.ms, g.cross, content_opacity(g.cross, p), anchor, &to)
+                });
+                e.glide = Some(g);
+                return Some((ev, None));
+            }
+            // Landed.
+            g.done.store(true, Ordering::SeqCst);
+            e.placement = g.to.clone();
+            let (_, anchor, _) = e.rest(&g.to);
+            e.anchor = anchor;
+            e.pin = pin_of(&anchor);
+            e.landed();
+            let ev = e.event("end", 1.0, g.ms, g.cross, 1.0, anchor, &g.to.clone());
+            let (n, p50, p95, max) = summary(&g.frame_ms);
+            let (_, a50, _, amax) = summary(&g.apply_ms);
+            let over = g.frame_ms.iter().filter(|ms| **ms > 25.0).count();
+            let line = format!(
+                "glide: {} | {} frames, intervals p50 {p50:.1} p95 {p95:.1} max {max:.1} ms, {over} over 25 ms | apply p50 {a50:.2} max {amax:.2} ms | region+clip updates {} | readback mismatching frames {}{}{}{}",
+                g.label,
+                n + 1,
+                g.region_updates,
+                if e.checking { g.mismatches.to_string() } else { "not checked".into() },
+                if g.dpi_changes.is_empty() { String::new() } else { format!(" | DPI change: {}", g.dpi_changes.join(", ")) },
+                if g.notes.is_empty() { String::new() } else { format!(" | mismatches: {}", g.notes.join(" / ")) },
+                match (g.cross, g.morph) {
+                    (true, true) => " | crossing, box change",
+                    (true, false) => " | crossing",
+                    (false, true) => " | box change",
+                    _ => "",
+                },
+            );
+            Some((Some(ev), Some(line)))
+        })
+        .flatten();
+        let Some((ev, line)) = out else { return };
+        if let Some(ev) = ev {
+            emit(app, ev);
+        }
+        if let Some(line) = line {
+            log(&line);
+            GLIDES_DONE.fetch_add(1, Ordering::SeqCst);
+            // The pill / hidden re-decide for the new monitor already ran in `after_engine` (the landing set it).
+            if RELAYOUT_PENDING.swap(false, Ordering::SeqCst) {
+                display_event(app, "after a glide");
+            }
+        }
+    }
+
+    /// Jumps (no animation) to `to`: the rest frame applied at once, the page told with a `phase` event.
+    fn jump(e: &mut Engine, to: Placement, phase: &'static str) {
+        let target = to.clone();
+        let (f, _, _) = e.apply_dpi_safe(move |e, _| e.rest(&target).0);
+        e.placement = to.clone();
+        let (_, anchor, _) = e.rest(&to);
+        e.anchor = anchor;
+        e.pin = pin_of(&anchor);
+        e.landed();
+        let notes = e.check(&f);
+        if !notes.is_empty() {
+            log(&format!("placement: readback mismatch after a jump: {}", notes.join("; ")));
+        }
+        let ev = e.event(phase, 1.0, 0.0, false, 1.0, anchor, &to);
+        emit(&e.app, ev);
+    }
+
+    /// Re-reads the monitors; on a change, re-lays the dock out (a jump) where it can stay. Returns whether it did.
+    fn refresh_monitors(e: &mut Engine, why: &str) -> bool {
+        let now = crate::windows::monitors();
+        if now.is_empty() || now == e.monitors {
+            return false;
+        }
+        log(&format!("placement: monitors changed ({why}): {} -> {}", e.monitors.len(), now.len()));
+        for (i, m) in now.iter().enumerate() {
+            log(&format!("placement: m{i} {} bounds {:?} work {:?} scale {} primary {}", m.id, m.bounds, m.work, m.scale, m.primary));
+        }
+        e.monitors = now;
+        e.box_l = box_logical(&e.monitors, e.margin);
+        let to = crate::dock_state::resolve(&e.placement, &e.monitors).unwrap_or_else(|| e.placement.clone());
+        if to != e.placement {
+            log(&format!("placement: {} {} is not available; going to {} {}", e.placement.monitor, e.placement.spot.name(), to.monitor, to.spot.name()));
+        }
+        e.applied = None; // the box size or scale may have changed: apply everything
+        jump(e, to, "layout");
+        true
+    }
+
+    /// The dock window's own DPI changed while at rest (the user re-scaled its monitor): re-apply the rest frame at
+    /// once at the new scale, so the region and clips never sit in stale physical px (T14 review fix 5). During a
+    /// glide the glide re-applies its frames itself. Main thread.
+    pub fn dock_scale_changed(_app: &AppHandle) {
+        if engine_busy() {
+            DEFERRED.with(|d| d.borrow_mut().rescale = true);
+            return;
+        }
+        with_engine(|e| {
+            if e.glide.is_some() || e.applied.is_none() {
+                return;
+            }
+            let applied_scale = e.monitor_index(&e.placement.monitor).map(|i| e.monitors[i].scale);
+            if applied_scale == Some(e.scale()) && e.applied.is_some_and(|f| f == e.rest(&e.placement).0) {
+                return; // nothing stale (our own crossing already landed at this scale)
+            }
+            // Re-read the monitors first: the scale lives there too.
+            if !refresh_monitors(e, "dock scale changed") {
+                e.applied = None;
+                let p = e.placement.clone();
+                jump(e, p, "layout");
+            }
+            log(&format!("placement: re-applied at scale {} after the dock's DPI changed", e.scale()));
+        });
+    }
+
+    /// A display, scaling or settings change (debounced by the caller; main thread). During a glide it waits for
+    /// the glide to end.
+    pub fn display_event(_app: &AppHandle, why: &str) {
+        let why = why.to_string();
+        with_engine(|e| {
+            if e.glide.is_some() {
+                RELAYOUT_PENDING.store(true, Ordering::SeqCst);
+                return;
+            }
+            if refresh_monitors(e, &why) {
+                let p = &e.placement;
+                log(&format!("placement: re-laid out at {} {}", p.monitor, p.spot.name()));
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect::new(x, y, w, h)
+    }
+    /// Jason's monitors (no takeover: a 48 px taskbar on the primary).
+    fn m0() -> Monitor {
+        Monitor { id: "m0".into(), bounds: r(0.0, 0.0, 1920.0, 1080.0), work: r(0.0, 0.0, 1920.0, 1032.0), scale: 1.0, primary: true }
+    }
+    fn m1() -> Monitor {
+        let b = r(-2880.0, -435.0, 2880.0, 1800.0);
+        Monitor { id: "m1".into(), bounds: b, work: b, scale: 1.75, primary: false }
+    }
+    const OFF: f64 = 12.0;
+    const DOCK_H: f64 = 56.0;
+    fn dock(w: f64) -> Shapes {
+        Shapes::one(w, 56.0)
+    }
+
+    #[test]
+    fn bezier_matches_the_css_curve() {
+        assert_eq!(ease(0.0), 0.0);
+        assert_eq!(ease(1.0), 1.0);
+        let mut prev = 0.0;
+        for i in 1..=100 {
+            let v = ease(i as f64 / 100.0);
+            assert!(v >= prev - 1e-9 && v <= 1.0 + 1e-9, "monotonic, no overshoot");
+            prev = v;
+        }
+        assert!(ease(0.25) > 0.5, "front-loaded: {}", ease(0.25));
+    }
+
+    /// The fixtures the TS twin (`layoutCapsules`, src/lib/dockState.placement.test.ts) checks too.
+    #[test]
+    fn layout_rule_fixtures() {
+        let bottom = Anchor { x: 802.5, y: 770.0, h: Align::Center, v: Align::End };
+        assert_eq!(layout(&bottom, &dock(900.0)), Shape::one(r(352.5, 714.0, 900.0, 56.0)));
+        let right = Anchor { x: 1597.0, y: 481.5, h: Align::End, v: Align::Center };
+        let pair = layout(&right, &Shapes::pair());
+        assert_eq!(pair.main, r(1541.0, 193.0, 56.0, 577.0));
+        assert_eq!(pair.island, Some(r(1541.0, 8.0, 56.0, 177.0)));
+        let left = Anchor { x: 8.0, y: 481.5, h: Align::Start, v: Align::Center };
+        let pill = layout(&left, &Shapes::one(PILL_V.0, PILL_V.1));
+        assert_eq!(pill, Shape::one(r(8.0, 425.5, 28.0, 112.0)));
+        let grow = Shapes { main: Size { w: 56.0, h: 300.0 }, island: Some(Size { w: 40.0, h: 40.0 }), gap: Some(-20.0) };
+        assert_eq!(layout(&left, &grow).island, Some(r(8.0, 331.5 + 20.0 - 40.0, 40.0, 40.0)));
+        let tiny = Shapes { island: Some(Size { w: 0.0, h: 0.0 }), ..dock(500.0) };
+        assert_eq!(layout(&left, &tiny).island, None, "a 0 x 0 island is none");
+        let top = Anchor { x: 8.0, y: 8.0, h: Align::Start, v: Align::Start };
+        assert_eq!(layout(&top, &dock(500.0)), Shape::one(r(8.0, 8.0, 500.0, 56.0)));
+    }
+
+    fn all_spots() -> [Spot; 8] {
+        crate::dock_state::SPOTS
+    }
+
+    fn sizes_for(spot: Spot) -> Shapes {
+        match spot.orientation() {
+            Orientation::Horizontal => dock(1000.0),
+            Orientation::Vertical => Shapes::pair(),
+        }
+    }
+
+    #[test]
+    fn the_box_fits_the_narrowest_monitor_and_holds_the_pair() {
+        assert_eq!(box_logical(&[m0(), m1()], OFF), (1621.0, 778.0), "m1: 2880 / 1.75 = 1645.7 logical, minus 2 x 12");
+        assert_eq!(box_logical(&[m0()], OFF), (1896.0, 778.0), "one monitor: M1's max dock width");
+        assert_eq!(max_capsule_width((1621.0, 778.0)), 1605.0);
+        assert_eq!(box_logical(&[], OFF), (1896.0, 778.0), "no monitors: a sane default");
+    }
+
+    #[test]
+    fn bottom_middle_on_the_primary_is_m1s_place() {
+        // M1: bottom-centred on the work area, --dock-offset above its bottom.
+        let (f, a) = rest_frame(&m0(), Spot::BottomMiddle, OFF, (1621.0, 778.0), DOCK_H, &dock(900.0));
+        let screen = f.shape.main.offset(f.window.x, f.window.y);
+        assert_eq!(screen, r(510.0, 1032.0 - 12.0 - 56.0, 900.0, 56.0));
+        assert_eq!((a.h, a.v), (Align::Center, Align::End));
+        assert_eq!(layout(&a, &dock(900.0)).main, f.shape.main, "the page's layout of the anchor = the backend's");
+    }
+
+    #[test]
+    fn every_rest_frame_stays_on_its_monitor_and_holds_its_shape() {
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        for m in [m0(), m1()] {
+            for spot in all_spots() {
+                let (f, a) = rest_frame(&m, spot, OFF, box_l, DOCK_H, &sizes_for(spot));
+                assert!(m.bounds.contains(&f.window), "{} {spot:?}: window {:?} off {:?}", m.id, f.window, m.bounds);
+                let unclamped = layout(&a, &sizes_for(spot)).scaled(m.scale).round();
+                assert_eq!(unclamped, f.shape, "{} {spot:?}: the shape fits the box without clamping", m.id);
+                for c in f.shape.capsules() {
+                    assert!(m.work.contains(&c.offset(f.window.x, f.window.y)), "{} {spot:?}: capsule {c:?} outside the work area", m.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_size_change_never_moves_the_rest_window() {
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        for spot in all_spots() {
+            let a = rest_frame(&m0(), spot, OFF, box_l, DOCK_H, &dock(300.0)).0.window;
+            let b = rest_frame(&m0(), spot, OFF, box_l, DOCK_H, &dock(1200.0)).0.window;
+            let c = rest_frame(&m0(), spot, OFF, box_l, DOCK_H, &Shapes::one(PILL_V.0, PILL_V.1)).0.window;
+            assert!(a == b && b == c, "{spot:?}");
+        }
+    }
+
+    #[test]
+    fn side_spots_centre_the_pair_and_the_pill_sits_on_the_main_capsule() {
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        let m = m0();
+        let (f, a) = rest_frame(&m, Spot::RightMiddle, OFF, box_l, DOCK_H, &Shapes::pair());
+        let b = f.shape.bounds().offset(f.window.x, f.window.y);
+        assert!((b.cy() - m.work.cy()).abs() <= 1.0, "pair centred: {b:?}");
+        assert_eq!(b.right(), m.work.right() - 12.0, "screen-side edge at --dock-offset");
+        let island = f.shape.island.unwrap();
+        assert_eq!(f.shape.main.y - island.bottom(), 8.0, "--island-gap");
+        let pill = layout(&a, &Shapes::one(PILL_V.0, PILL_V.1)).main;
+        assert_eq!(pill.cy(), f.shape.main.cy(), "the vertical pill at the main capsule's centre");
+        assert_eq!(pill.right(), f.shape.main.right());
+    }
+
+    #[test]
+    fn same_monitor_glides_hold_the_shape_inside_the_window_every_frame() {
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        let m = m0();
+        let pairs = [(Spot::BottomMiddle, Spot::BottomRight), (Spot::BottomRight, Spot::TopMiddle), (Spot::RightMiddle, Spot::LeftMiddle), (Spot::TopLeft, Spot::BottomLeft)];
+        for (a, b) in pairs {
+            let from = rest_frame(&m, a, OFF, box_l, DOCK_H, &sizes_for(a)).0;
+            let to = rest_frame(&m, b, OFF, box_l, DOCK_H, &sizes_for(b)).0;
+            for i in 0..=40 {
+                let e = ease(i as f64 / 40.0);
+                let f = same_monitor_frame(&from, &to, e);
+                let ideal = Shape::lerp(&from.shape.offset(from.window.x, from.window.y), &to.shape.offset(to.window.x, to.window.y), e).offset(-f.window.x, -f.window.y).round();
+                assert_eq!(f.shape, ideal, "{a:?}->{b:?} at {e}: no clamping needed");
+                assert!(m.bounds.contains(&f.window), "{a:?}->{b:?}: the window stays on the monitor");
+            }
+            assert_eq!(same_monitor_frame(&from, &to, 0.0), from, "{a:?}->{b:?}: starts where it is");
+            assert_eq!(same_monitor_frame(&from, &to, 1.0), to, "{a:?}->{b:?}: lands on the rest frame");
+        }
+    }
+
+    #[test]
+    fn a_pure_translation_leaves_the_region_unchanged() {
+        // Bottom left -> top left: same alignment across, the box clamped the same way: only the window moves.
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        let from = rest_frame(&m0(), Spot::BottomLeft, OFF, box_l, DOCK_H, &dock(700.0)).0;
+        let to = rest_frame(&m0(), Spot::TopLeft, OFF, box_l, DOCK_H, &dock(700.0)).0;
+        assert_ne!(from.window, to.window);
+        for i in 0..=20 {
+            let f = same_monitor_frame(&from, &to, ease(i as f64 / 20.0));
+            assert_eq!(f.shape.main.x, from.shape.main.x);
+        }
+    }
+
+    /// The two ends of a box-change glide on one monitor: each rest frame grown to the union box.
+    fn morph_ends(m: &Monitor, a: Spot, b: Spot) -> (Frame, Frame, Frame, Frame) {
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        let (fa, aa) = rest_frame(m, a, OFF, box_l, DOCK_H, &sizes_for(a));
+        let (fb, ab) = rest_frame(m, b, OFF, box_l, DOCK_H, &sizes_for(b));
+        let (uw, uh) = box_px(box_l, m.scale);
+        (fa, resized(&fa, &aa, uw, uh), fb, resized(&fb, &ab, uw, uh))
+    }
+
+    #[test]
+    fn each_orientation_rests_in_its_own_small_box() {
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        assert_eq!(orientation_box(box_l, Orientation::Horizontal, DOCK_H), (1621.0, 72.0));
+        assert_eq!(orientation_box(box_l, Orientation::Vertical, DOCK_H), (72.0, 778.0));
+        let (h, _) = rest_frame(&m1(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(1000.0));
+        assert_eq!((h.window.w, h.window.h), (2837.0, 126.0), "m1 bottom: 0.36 Mpx instead of 3.9");
+        let (v, _) = rest_frame(&m1(), Spot::RightMiddle, OFF, box_l, DOCK_H, &Shapes::pair());
+        assert_eq!((v.window.w, v.window.h), (126.0, 1362.0));
+    }
+
+    #[test]
+    fn a_box_change_grows_and_shrinks_along_the_free_edges_and_keeps_the_shape_on_screen() {
+        for m in [m0(), m1()] {
+            for (a, b) in [(Spot::BottomMiddle, Spot::RightMiddle), (Spot::LeftMiddle, Spot::BottomMiddle), (Spot::TopLeft, Spot::LeftMiddle), (Spot::RightMiddle, Spot::TopRight)] {
+                let (fa, ua, fb, ub) = morph_ends(&m, a, b);
+                // The capsules don't move on the screen when the window grows or shrinks.
+                assert_eq!(ua.shape.offset(ua.window.x, ua.window.y), fa.shape.offset(fa.window.x, fa.window.y), "{} {a:?}: grow", m.id);
+                assert_eq!(ub.shape.offset(ub.window.x, ub.window.y), fb.shape.offset(fb.window.x, fb.window.y), "{} {b:?}: shrink", m.id);
+                // The anchored edges stay: bottom spots keep the bottom, side spots the screen-side edge.
+                match a {
+                    Spot::BottomMiddle => assert_eq!(ua.window.bottom(), fa.window.bottom()),
+                    Spot::LeftMiddle => assert_eq!(ua.window.x, fa.window.x),
+                    Spot::RightMiddle => assert_eq!(ua.window.right(), fa.window.right()),
+                    Spot::TopLeft => assert_eq!((ua.window.x, ua.window.y), (fa.window.x, fa.window.y)),
+                    _ => {}
+                }
+                // The page pinned to those edges sees no change: distance to the pinned edges is the same.
+                let p = pin_of(&rest_frame(&m, a, OFF, box_logical(&[m0(), m1()], OFF), DOCK_H, &sizes_for(a)).1);
+                let dist = |f: &Frame| {
+                    let c = f.shape.main;
+                    (if p.h == EdgeH::Right { f.window.w - c.right() } else { c.x }, if p.v == EdgeV::Bottom { f.window.h - c.bottom() } else { c.y })
+                };
+                assert_eq!(dist(&ua), dist(&fa), "{} {a:?}: pinned position", m.id);
+                // The grown window stays on its monitor (no DPI switch from the grow).
+                assert_eq!(monitor_of(&ua.window, &[m0(), m1()]).map(|i| [m0(), m1()][i].id.clone()), Some(m.id.clone()));
+                // Every frame of the union glide holds the shape without clamping.
+                for i in 0..=40 {
+                    let e = ease(i as f64 / 40.0);
+                    let f = same_monitor_frame(&ua, &ub, e);
+                    let ideal = Shape::lerp(&ua.shape.offset(ua.window.x, ua.window.y), &ub.shape.offset(ub.window.x, ub.window.y), e).offset(-f.window.x, -f.window.y).round();
+                    assert_eq!(f.shape, ideal, "{} {a:?}->{b:?} at {e}", m.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_split_grows_the_island_out_of_the_main_capsule() {
+        let (_, ua, _, ub) = morph_ends(&m0(), Spot::BottomMiddle, Spot::RightMiddle);
+        let mid = same_monitor_frame(&ua, &ub, 0.05);
+        let island = mid.shape.island.expect("an island while splitting");
+        assert!(island.w <= mid.shape.main.w.min(mid.shape.main.h) + 2.0, "starts as the seed circle: {island:?}");
+        assert_eq!(same_monitor_frame(&ub, &ua, 1.0).shape.island, None, "merged back at the end");
+    }
+
+    #[test]
+    fn pins_follow_the_anchor() {
+        let pin = |h, v| pin_of(&Anchor { x: 0.0, y: 0.0, h, v });
+        assert_eq!(pin(Align::Center, Align::End), Pin { h: EdgeH::Left, v: EdgeV::Bottom });
+        assert_eq!(pin(Align::End, Align::Center), Pin { h: EdgeH::Right, v: EdgeV::Top });
+        assert_eq!(pin(Align::Start, Align::Start), Pin { h: EdgeH::Left, v: EdgeV::Top });
+        assert_eq!(serde_json::to_value(pin(Align::End, Align::End)).unwrap(), serde_json::json!({ "h": "right", "v": "bottom" }));
+    }
+
+    #[test]
+    fn a_crossing_starts_and_ends_on_the_rest_frames_and_keeps_the_shape_inside() {
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        let from = rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(1000.0)).0;
+        let to = rest_frame(&m1(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(1000.0)).0;
+        let box_l = orientation_box(box_l, Orientation::Horizontal, DOCK_H);
+        assert_eq!(crossing_frame(&from, &to, 0.0, 0.0, box_l, 1.0, &m1().bounds), from, "no jump at the start");
+        assert_eq!(crossing_frame(&from, &to, 1.0, 1.0, box_l, 1.75, &m1().bounds), to, "no jump at the end (after the DPI switch)");
+        for i in 0..=40 {
+            let p = i as f64 / 40.0;
+            // The DPI switch, measured at p = 0.19 for m0 -> m1 (T12).
+            let scale = if p < 0.19 { 1.0 } else { 1.75 };
+            let f = crossing_frame(&from, &to, p, ease(p), box_l, scale, &m1().bounds);
+            assert_eq!((f.window.w, f.window.h), ((box_l.0 * scale).round(), (box_l.1 * scale).round()), "the box keeps its logical size");
+            for c in f.shape.capsules() {
+                assert!(Rect::new(0.0, 0.0, f.window.w, f.window.h).contains(&c), "p {p}: {c:?} outside the window");
+            }
+        }
+        // And back, switching at p = 0.39.
+        for i in 0..=40 {
+            let p = i as f64 / 40.0;
+            let scale = if p < 0.39 { 1.75 } else { 1.0 };
+            let f = crossing_frame(&to, &from, p, ease(p), box_l, scale, &m0().bounds);
+            assert!(Rect::new(0.0, 0.0, f.window.w, f.window.h).contains(&f.shape.main));
+        }
+    }
+
+
+    /// Simulates Windows: the window takes the DPI of the monitor it overlaps most, re-applied in the same tick.
+    fn simulate_crossing(from: &Frame, to: &Frame, box_l: (f64, f64), dest: &Monitor) -> (Option<f64>, Vec<(f64, Frame)>) {
+        let ms = [m0(), m1()];
+        let mut scale = ms[monitor_of(&from.window, &ms).unwrap()].scale;
+        let (mut switched, mut frames) = (None, Vec::new());
+        for i in 0..=60 {
+            let p = i as f64 / 60.0;
+            let mut f = crossing_frame(from, to, p, ease(p), box_l, scale, &dest.bounds);
+            let now = ms[monitor_of(&f.window, &ms).unwrap()].scale;
+            if now != scale {
+                switched.get_or_insert(p);
+                scale = now;
+                f = crossing_frame(from, to, p, ease(p), box_l, scale, &dest.bounds);
+            }
+            frames.push((p, f));
+        }
+        (switched, frames)
+    }
+
+    #[test]
+    fn a_crossing_switches_dpi_inside_the_hidden_stretch_and_lands_unsqueezed() {
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        let (uw0, uh0) = box_px(box_l, 1.0);
+        let (uw1, uh1) = box_px(box_l, 1.75);
+        // m0 bottom middle -> m1 right-edge pair (a crossing with a box change): the T14 run measured p=1.00 before.
+        let (fa, aa) = rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(760.0));
+        let (fb, ab) = rest_frame(&m1(), Spot::RightMiddle, OFF, box_l, DOCK_H, &Shapes::pair());
+        let (ua, ub) = (resized(&fa, &aa, uw0, uh0), resized(&fb, &ab, uw1, uh1));
+        let (switched, frames) = simulate_crossing(&ua, &ub, box_l, &m1());
+        let p = switched.expect("the DPI switches");
+        assert!((CROSS_FADE.0..CROSS_FADE.1).contains(&p), "switch at {p}, inside the hidden stretch");
+        for (p, f) in frames.iter().filter(|(p, _)| *p >= CROSS_FADE.1) {
+            let ideal = Shape::lerp(&ua.shape.offset(ua.window.x, ua.window.y), &ub.shape.offset(ub.window.x, ub.window.y), ease(*p)).offset(-f.window.x, -f.window.y).round();
+            assert_eq!(f.shape, ideal, "p {p}: visible again, so never squeezed");
+        }
+        assert_eq!(frames.last().unwrap().1, ub);
+        // And the plain horizontal crossing both ways.
+        let hb = orientation_box(box_l, Orientation::Horizontal, DOCK_H);
+        let (h0, _) = rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(760.0));
+        let (h1, _) = rest_frame(&m1(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(760.0));
+        for (a, b, dest) in [(&h0, &h1, m1()), (&h1, &h0, m0())] {
+            let (switched, _) = simulate_crossing(a, b, hb, &dest);
+            assert!(switched.is_some_and(|p| (CROSS_FADE.0..CROSS_FADE.1).contains(&p)), "{switched:?}");
+        }
+    }
+
+    #[test]
+    fn the_content_hides_around_the_dpi_switch_on_crossings_only() {
+        assert_eq!(content_opacity(false, 0.3), 1.0);
+        assert_eq!(content_opacity(true, 0.0), 1.0);
+        assert!((content_opacity(true, 0.06) - 0.5).abs() < 1e-9);
+        for p in [0.12, 0.19, 0.3, 0.42, 0.59] {
+            assert_eq!(content_opacity(true, p), 0.0, "hidden at {p} (the switch is at 0.19-0.42)");
+        }
+        assert!((content_opacity(true, 0.8) - 0.5).abs() < 1e-9);
+        assert_eq!(content_opacity(true, 1.0), 1.0);
+    }
+
+    #[test]
+    fn clamping_squeezes_a_capsule_that_outgrows_the_window() {
+        let s = Shape { main: r(-10.0, 5.0, 300.0, 20.0), island: Some(r(50.0, -30.0, 20.0, 20.0)) }.clamped_into(200.0, 100.0);
+        assert_eq!(s.main, r(0.0, 5.0, 200.0, 20.0));
+        assert_eq!(s.island, Some(r(50.0, 0.0, 20.0, 20.0)));
+    }
+
+    #[test]
+    fn probe_points_cover_both_capsules_and_the_gap() {
+        let s = Shape { main: r(10.0, 193.0, 56.0, 577.0), island: Some(r(10.0, 8.0, 56.0, 177.0)) };
+        let (inside, gap) = probe_points(&s);
+        assert_eq!(inside.len(), 6);
+        assert_eq!(gap, Some((38.0, 189.0)));
+        assert_eq!(probe_points(&Shape::one(r(0.0, 0.0, 900.0, 56.0))).1, None);
+    }
+
+    /// The real GDI union (no window needed): both capsules in, the gap out, the box = the union's bounds.
+    #[cfg(windows)]
+    #[test]
+    fn the_window_region_is_the_union_of_both_capsules() {
+        use win32::Win32::Foundation::RECT;
+        use win32::Win32::Graphics::Gdi::{DeleteObject, GetRgnBox, PtInRegion};
+        let s = Shape { main: r(10.0, 193.0, 56.0, 577.0), island: Some(r(10.0, 8.0, 56.0, 177.0)) };
+        let rgn = win::region(&s);
+        unsafe {
+            let (inside, gap) = probe_points(&s);
+            for (x, y) in inside {
+                assert!(PtInRegion(rgn, x as i32, y as i32).as_bool(), "({x},{y}) should be inside");
+            }
+            let (gx, gy) = gap.unwrap();
+            assert!(!PtInRegion(rgn, gx as i32, gy as i32).as_bool(), "the gap must be outside");
+            assert!(!PtInRegion(rgn, 10, 8).as_bool(), "a rounded corner is outside");
+            let mut rr = RECT::default();
+            GetRgnBox(rgn, &mut rr);
+            assert_eq!((rr.left, rr.top, rr.right, rr.bottom), (10, 8, 66, 770));
+            let _ = DeleteObject(rgn.into());
+        }
+        let one = win::region(&Shape::one(r(0.0, 0.0, 900.0, 56.0)));
+        unsafe {
+            assert!(PtInRegion(one, 450, 28).as_bool());
+            let _ = DeleteObject(one.into());
+        }
+    }
+
+    #[test]
+    fn a_vanished_monitor_falls_back_home_and_a_short_one_skips_the_sides() {
+        use crate::dock_state::{Placement, resolve};
+        let both = [m0(), m1()];
+        assert_eq!(resolve(&Placement::new("m1", Spot::RightMiddle), &both), Some(Placement::new("m1", Spot::RightMiddle)));
+        // m1 unplugged: the primary's bottom middle.
+        assert_eq!(resolve(&Placement::new("m1", Spot::RightMiddle), &[m0()]), Some(Placement::new("m0", Spot::BottomMiddle)));
+        // A 1366 x 768 monitor: the 762 px pair doesn't fit, the side spots go to bottom middle there.
+        let small = Monitor { id: "s".into(), bounds: r(0.0, 0.0, 1366.0, 768.0), work: r(0.0, 0.0, 1366.0, 728.0), scale: 1.0, primary: true };
+        assert!(!pair_fits(&small) && pair_fits(&m0()) && pair_fits(&m1()));
+        assert_eq!(resolve(&Placement::new("s", Spot::LeftMiddle), std::slice::from_ref(&small)), Some(Placement::new("s", Spot::BottomMiddle)));
+        assert_eq!(resolve(&Placement::new("s", Spot::TopRight), &[small]), Some(Placement::new("s", Spot::TopRight)));
+        assert_eq!(resolve(&Placement::new("m0", Spot::TopRight), &[]), None);
+    }
+
+    #[test]
+    fn a_display_change_re_lays_out_inside_the_new_geometry() {
+        // m1's scaling goes 175% -> 150% and the dock was at its right edge: the new rest frame is on m1, inside.
+        let mut m = m1();
+        m.scale = 1.5;
+        let box_l = box_logical(&[m0(), m.clone()], OFF);
+        assert_eq!(box_l.0, (2880.0 / 1.5 - 24.0_f64).floor().min(1896.0));
+        let (f, _) = rest_frame(&m, Spot::RightMiddle, OFF, box_l, DOCK_H, &Shapes::pair());
+        assert!(m.bounds.contains(&f.window));
+        // m0's taskbar moves to the top (work area shifts): bottom middle follows the new work area.
+        let mut t = m0();
+        t.work = r(0.0, 48.0, 1920.0, 1032.0);
+        let (f, _) = rest_frame(&t, Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(900.0));
+        assert_eq!(f.shape.main.offset(f.window.x, f.window.y).bottom(), 1080.0 - 12.0);
+    }
+
+
+    // --- T14 review fixes ---
+
+    #[test]
+    fn a_repeated_place_never_restarts_a_glide_and_at_rest_is_ignored() {
+        use crate::dock_state::Placement;
+        let bm = Placement::new("m0", Spot::BottomMiddle);
+        let rm = Placement::new("m0", Spot::RightMiddle);
+        // Heading to RM already: a second place(RM) is ignored; place(BM) retargets.
+        assert_eq!(start_action(&rm, &bm, Some(&rm), true, Some(0), 1.0, 0, 1.0), StartAction::Ignore);
+        assert_eq!(start_action(&bm, &bm, Some(&rm), true, Some(0), 1.0, 0, 1.0), StartAction::Glide { cross: false });
+        // At rest at BM: place(BM) does nothing; hidden: a jump.
+        assert_eq!(start_action(&bm, &bm, None, true, Some(0), 1.0, 0, 1.0), StartAction::Ignore);
+        assert_eq!(start_action(&rm, &bm, None, false, Some(0), 1.0, 0, 1.0), StartAction::Jump);
+    }
+
+    #[test]
+    fn a_retarget_back_after_the_dpi_switch_is_a_crossing() {
+        use crate::dock_state::Placement;
+        let m0 = Placement::new("m0", Spot::BottomMiddle);
+        let m1 = Placement::new("m1", Spot::BottomMiddle);
+        // Gliding m0 -> m1; past the switch the window is on m1 at 175%. place(m0) again: a crossing back (the
+        // placement still says m0, which made it a same-monitor glide before the fix).
+        assert_eq!(start_action(&m0, &m0, Some(&m1), true, Some(1), 1.75, 0, 1.0), StartAction::Glide { cross: true });
+        // Before the switch (still on m0 at 100%): back to m0 is a plain glide.
+        assert_eq!(start_action(&m0, &m0, Some(&m1), true, Some(0), 1.0, 0, 1.0), StartAction::Glide { cross: false });
+        // Same monitor but another DPI (the window lags): still a crossing.
+        assert_eq!(start_action(&m0, &m1, None, true, Some(0), 1.75, 0, 1.0), StartAction::Glide { cross: true });
+    }
+
+    #[test]
+    fn the_window_is_on_the_monitor_it_overlaps_most() {
+        let ms = [m0(), m1()];
+        assert_eq!(monitor_of(&r(150.0, 298.0, 1621.0, 778.0), &ms), Some(0));
+        assert_eq!(monitor_of(&r(-2858.0, -4.0, 2837.0, 1362.0), &ms), Some(1));
+        // A crossing box mostly over m1.
+        assert_eq!(monitor_of(&r(-1500.0, 200.0, 1621.0, 778.0), &ms), Some(1));
+        assert_eq!(monitor_of(&r(5000.0, 0.0, 10.0, 10.0), &ms), None);
+    }
+
+    #[test]
+    fn deferred_calls_keep_the_latest_per_orientation_and_drain_once() {
+        let mut d: Deferred<u8> = Deferred::new();
+        assert!(d.is_empty());
+        d.shapes[0] = Some(dock(300.0));
+        d.shapes[0] = Some(dock(400.0));
+        d.shapes[1] = Some(Shapes::pair());
+        d.request = Some(1);
+        d.request = Some(2);
+        let taken = d.take();
+        assert!(d.is_empty(), "drained");
+        assert_eq!(taken.shapes, [Some(dock(400.0)), Some(Shapes::pair())]);
+        assert_eq!(taken.request, Some(2));
+    }
+
+    #[test]
+    fn the_placement_event_serializes_for_the_page() {
+        let ev = PlacementEvent {
+            seq: 3,
+            phase: "move",
+            monitor: "m1".into(),
+            spot: Spot::RightMiddle,
+            orientation: Orientation::Vertical,
+            progress: 0.5,
+            ms: GLIDE_MS,
+            cross: false,
+            content_opacity: 1.0,
+            shapes: Shape { main: r(1.0, 2.0, 3.0, 4.0), island: None },
+            anchor: Anchor { x: 1.0, y: 2.0, h: Align::End, v: Align::Center },
+            pin: Pin { h: EdgeH::Right, v: EdgeV::Top },
+            box_width: 1621.0,
+            box_height: 778.0,
+            max_width: 1605.0,
+        };
+        let v = serde_json::to_value(ev).unwrap();
+        assert_eq!(v["spot"], "right-middle");
+        assert_eq!(v["orientation"], "vertical");
+        assert_eq!(v["contentOpacity"], 1.0);
+        assert_eq!(v["shapes"]["main"], serde_json::json!({ "x": 1.0, "y": 2.0, "w": 3.0, "h": 4.0 }));
+        assert_eq!(v["shapes"]["island"], serde_json::Value::Null);
+        assert_eq!(v["anchor"]["h"], "end");
+        assert_eq!(v["boxWidth"], 1621.0);
+        let s: Shapes = serde_json::from_value(serde_json::json!({ "main": { "w": 900, "h": 56 } })).unwrap();
+        assert_eq!(s, dock(900.0));
+    }
+}

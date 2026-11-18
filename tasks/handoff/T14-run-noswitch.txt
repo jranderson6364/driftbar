@@ -1,0 +1,17 @@
+﻿launched pid 38668, mode no switch
+idle 60 s after 20 s: driftbar tree 8 processes, private working set 105.1 MB, CPU 0.045% of all 20 CPUs (0.91% of one core)
+driftbar still running: False
+--- debug.log (this run) ---
+2026-11-17 19:44:03.265 launch v0.1.0
+2026-11-17 19:44:03.266 DRIFTBAR_NO_TAKEOVER=1: taskbar takeover skipped (no crash-recovery restore either; the taskbar is untouched)
+2026-11-17 19:44:03.266 glass: Backdrop (EnableTransparency on=true, ColorPrevalence on=false, DRIFTBAR_GLASS=None)
+2026-11-17 19:44:03.272 backdrop attached
+2026-11-17 19:44:03.279 hotkey: registered Alt+Space (is_registered=true)
+2026-11-17 19:44:03.371 placement: m0 \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } work Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } scale 1 primary true
+2026-11-17 19:44:03.371 placement: m1 \\?\DISPLAY#SDC416D#4&17094a72&1&UID8388688#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } work Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } scale 1.75 primary false
+2026-11-17 19:44:03.375 placement: box 1621x778 logical (max horizontal capsule 1605); window Rect { x: 150.0, y: 298.0, w: 1621.0, h: 778.0 } at \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bottom-middle
+2026-11-17 19:44:03.384 window ready: search
+2026-11-17 19:44:03.391 window ready: dock (data-glass=native, collapse-delay=300ms, expand=240ms, collapse=200ms, ease=cubic-bezier(.3, .7, .4, 1), reduced-motion=false, max-width=1605)
+2026-11-17 19:44:03.394 placement: first page shape 760x56 logical; window Rect { x: 150.0, y: 298.0, w: 1621.0, h: 778.0 }; capsule on screen Rect { x: 580.0, y: 1012.0, w: 760.0, h: 56.0 }
+2026-11-17 19:44:03.402 startup: dock ready 135 ms after launch (deadline 5 s); takeover kept
+2026-11-17 19:44:03.403 dock shown

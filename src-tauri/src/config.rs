@@ -12,6 +12,10 @@
 //! - a UTF-8 BOM is tolerated (PowerShell 5.1 writes one; `scripts/restore-taskbar.ps1` uses the same file).
 //!
 //! Also home to the data dir and the debug log, which every module shares.
+//!
+//! M2 (T14): the `placement` key, `{ [monitorId]: { mode: "auto" | "fixed", spot } }` ([`placement`],
+//! [`set_monitor_placement`]). `monitorId` is `windows::Monitor::id` (the monitor's device interface path, stable across
+//! restarts). A bad entry is skipped on read, never fatal.
 
 use serde_json::{Map, Value, json};
 use std::io;
@@ -38,7 +42,6 @@ pub fn config_path() -> PathBuf {
 }
 
 /// The value of one top-level key, or None if it's absent or the file is missing or unreadable.
-#[allow(dead_code)] // the wave-2/3 API (pins, hotkey, autostart); remove once a feature calls it
 pub fn get(key: &str) -> Option<Value> {
     get_at(&config_path(), key)
 }
@@ -87,7 +90,6 @@ fn try_lock_on(lock: &Mutex<()>, wait: Duration) -> Option<MutexGuard<'_, ()>> {
     }
 }
 
-#[allow(dead_code)] // the wave-2/3 API (pins, hotkey, autostart); remove once a feature calls it
 pub(crate) fn get_at(path: &Path, key: &str) -> Option<Value> {
     let _g = lock();
     match read_config(path) {
@@ -176,6 +178,69 @@ fn local_time() -> String {
 fn local_time() -> String {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     format!("{ms}")
+}
+
+
+// --- M2 (T14): the `placement` key -----------------------------------------------------------------------------------
+
+pub const PLACEMENT_KEY: &str = "placement";
+
+/// Per monitor: automatic placement, or a spot the user dragged it to (T17: it stays there until Auto placement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlacementMode {
+    Auto,
+    Fixed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MonitorPlacement {
+    pub mode: PlacementMode,
+    /// The fixed spot (`"bottom-middle"`, ...). With `auto`, the last spot (optional).
+    #[serde(default)]
+    pub spot: Option<crate::dock_state::Spot>,
+}
+
+pub type PlacementConfig = std::collections::BTreeMap<String, MonitorPlacement>;
+
+/// The `placement` value parsed leniently: a missing key or a non-object is empty, a bad entry is skipped, and a
+/// `fixed` entry without a spot is skipped (it couldn't be honoured).
+pub fn parse_placement(v: Option<&Value>) -> PlacementConfig {
+    let Some(obj) = v.and_then(Value::as_object) else { return PlacementConfig::new() };
+    obj.iter()
+        .filter_map(|(id, e)| serde_json::from_value::<MonitorPlacement>(e.clone()).ok().map(|p| (id.clone(), p)))
+        .filter(|(_, p)| p.mode == PlacementMode::Auto || p.spot.is_some())
+        .collect()
+}
+
+/// The whole `placement` key.
+pub fn placement() -> PlacementConfig {
+    parse_placement(get(PLACEMENT_KEY).as_ref())
+}
+
+/// Sets (or with None removes) one monitor's entry, keeping the others, in one locked read-modify-write.
+#[allow(dead_code)] // T17 (drag-to-place, Auto placement menu) calls it
+pub fn set_monitor_placement(monitor: &str, entry: Option<MonitorPlacement>) -> io::Result<()> {
+    set_monitor_placement_at(&config_path(), monitor, entry)
+}
+
+pub(crate) fn set_monitor_placement_at(path: &Path, monitor: &str, entry: Option<MonitorPlacement>) -> io::Result<()> {
+    let guard = lock();
+    let current = match read_config(path) {
+        ConfigRead::Parsed(v) => v.get(PLACEMENT_KEY).cloned(),
+        _ => None,
+    };
+    let mut map = parse_placement(current.as_ref());
+    match entry {
+        Some(e) => {
+            map.insert(monitor.to_string(), e);
+        }
+        None => {
+            map.remove(monitor);
+        }
+    }
+    let value = serde_json::to_value(&map).map_err(io::Error::other)?;
+    set_many_at(path, &[(PLACEMENT_KEY, value)], guard)
 }
 
 #[cfg(test)]
@@ -283,6 +348,31 @@ pub(crate) mod tests {
             assert_eq!(v["hotkey"], json!(round), "round {round}: hotkey lost");
             assert_eq!(v["takeoverActive"], json!(true), "round {round}: takeoverActive lost");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+
+    #[test]
+    fn the_placement_key_round_trips_and_skips_bad_entries() {
+        use crate::dock_state::Spot;
+        let dir = temp_dir("cfg-placement");
+        let p = dir.join("config.json");
+        std::fs::write(&p, "{\"version\":1,\"takeoverActive\":true}").unwrap();
+        let fixed = MonitorPlacement { mode: PlacementMode::Fixed, spot: Some(Spot::RightMiddle) };
+        set_monitor_placement_at(&p, r"\?\DISPLAY#DEL40A3#1", Some(fixed)).unwrap();
+        set_monitor_placement_at(&p, "m1", Some(MonitorPlacement { mode: PlacementMode::Auto, spot: None })).unwrap();
+        let v = get_at(&p, PLACEMENT_KEY).unwrap();
+        assert_eq!(v, json!({ r"\?\DISPLAY#DEL40A3#1": { "mode": "fixed", "spot": "right-middle" }, "m1": { "mode": "auto", "spot": null } }));
+        assert_eq!(get_at(&p, "takeoverActive"), Some(json!(true)), "other keys kept");
+        set_monitor_placement_at(&p, "m1", None).unwrap();
+        assert_eq!(parse_placement(get_at(&p, PLACEMENT_KEY).as_ref()).len(), 1);
+        // Lenient read: bad mode, unknown spot, fixed without a spot, not an object.
+        let messy = json!({ "a": { "mode": "fixed", "spot": "top-left" }, "b": { "mode": "sideways" }, "c": { "mode": "fixed", "spot": "nowhere" }, "d": { "mode": "fixed" }, "e": 3, "f": { "mode": "auto" } });
+        let parsed = parse_placement(Some(&messy));
+        assert_eq!(parsed.keys().collect::<Vec<_>>(), ["a", "f"]);
+        assert_eq!(parsed["a"].spot, Some(Spot::TopLeft));
+        assert!(parse_placement(Some(&json!([1]))).is_empty());
+        assert!(parse_placement(None).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

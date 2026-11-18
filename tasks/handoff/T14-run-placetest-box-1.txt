@@ -1,0 +1,40 @@
+﻿launched pid 40336, mode DRIFTBAR_PLACE_TEST=1, cycles 1
+private working set (driftbar tree) during the run: max 150.1 MB, last 0.0 MB, 10 samples
+driftbar still running: False
+--- debug.log (this run) ---
+2026-11-17 20:48:24.125 launch v0.1.0
+2026-11-17 20:48:24.125 DRIFTBAR_NO_TAKEOVER=1: taskbar takeover skipped (no crash-recovery restore either; the taskbar is untouched)
+2026-11-17 20:48:24.126 glass: Backdrop (EnableTransparency on=true, ColorPrevalence on=false, DRIFTBAR_GLASS=None)
+2026-11-17 20:48:24.130 backdrop attached
+2026-11-17 20:48:24.136 hotkey: registered Alt+Space (is_registered=true)
+2026-11-17 20:48:24.230 window ready: search
+2026-11-17 20:48:24.257 placement: m0 \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } work Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } scale 1 primary true
+2026-11-17 20:48:24.257 placement: m1 \\?\DISPLAY#SDC416D#4&17094a72&1&UID8388688#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } work Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } scale 1.75 primary false
+2026-11-17 20:48:24.259 placement: union box 1621x778 logical, horizontal box (1621.0, 72.0), vertical box (72.0, 778.0) (max horizontal capsule 1605); window Rect { x: 150.0, y: 1004.0, w: 1621.0, h: 72.0 } at \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bottom-middle
+2026-11-17 20:48:24.266 window ready: dock (data-glass=native, collapse-delay=300ms, expand=240ms, collapse=200ms, ease=cubic-bezier(.3, .7, .4, 1), reduced-motion=false, max-width=1605)
+2026-11-17 20:48:24.267 placement: first page shape 811x56 logical; window Rect { x: 150.0, y: 1004.0, w: 1621.0, h: 72.0 }; capsule on screen Rect { x: 555.0, y: 1012.0, w: 811.0, h: 56.0 }
+2026-11-17 20:48:24.284 startup: dock ready 157 ms after launch (deadline 5 s); takeover kept
+2026-11-17 20:48:24.284 dock shown
+2026-11-17 20:48:24.285 place test: ON, 2 monitors, 15 steps per cycle, cycles Some(1)
+2026-11-17 20:48:27.640 glide: m0 bottom-middle -> m0 bottom-right | 39 frames, intervals p50 8.3 p95 10.4 max 17.2 ms, 0 over 25 ms | apply p50 2.53 max 4.87 ms | region+clip updates 35 | readback mismatching frames 0
+2026-11-17 20:48:31.008 glide: m0 bottom-right -> m0 top-right | 40 frames, intervals p50 8.4 p95 9.1 max 17.2 ms, 0 over 25 ms | apply p50 0.99 max 2.61 ms | region+clip updates 0 | readback mismatching frames 0
+2026-11-17 20:48:34.374 glide: m0 top-right -> m0 top-middle | 40 frames, intervals p50 8.3 p95 9.7 max 16.9 ms, 0 over 25 ms | apply p50 3.27 max 9.08 ms | region+clip updates 34 | readback mismatching frames 0
+2026-11-17 20:48:37.743 glide: m0 top-middle -> m0 top-left | 40 frames, intervals p50 8.4 p95 9.0 max 15.1 ms, 0 over 25 ms | apply p50 3.02 max 8.15 ms | region+clip updates 35 | readback mismatching frames 0
+2026-11-17 20:48:41.117 glide: m0 top-left -> m0 bottom-left | 30 frames, intervals p50 8.9 p95 17.5 max 17.5 ms, 0 over 25 ms | apply p50 0.96 max 1.91 ms | region+clip updates 0 | readback mismatching frames 0
+2026-11-17 20:48:44.145 backdrop: island sprite created (option B, two sprites)
+2026-11-17 20:48:44.489 glide: m0 bottom-left -> m0 left-middle | 37 frames, intervals p50 8.8 p95 13.8 max 16.3 ms, 0 over 25 ms | apply p50 5.59 max 9.60 ms | region+clip updates 36 | readback mismatching frames 0 | box change
+2026-11-17 20:48:47.494 place test: mode -> Pill
+2026-11-17 20:48:47.496 dock mode: Pill (seq 1)
+2026-11-17 20:48:50.498 place test: mode -> Full
+2026-11-17 20:48:50.499 dock mode: Full (seq 2)
+2026-11-17 20:48:53.859 glide: m0 left-middle -> m0 right-middle | 41 frames, intervals p50 8.3 p95 8.7 max 17.1 ms, 0 over 25 ms | apply p50 0.97 max 2.76 ms | region+clip updates 0 | readback mismatching frames 0
+2026-11-17 20:48:57.241 glide: m0 right-middle -> m0 bottom-middle | 38 frames, intervals p50 8.6 p95 14.1 max 15.1 ms, 0 over 25 ms | apply p50 5.06 max 7.67 ms | region+clip updates 38 | readback mismatching frames 0 | box change
+2026-11-17 20:49:00.640 glide: m0 bottom-middle -> m1 bottom-middle | 27 frames, intervals p50 13.9 p95 20.1 max 32.1 ms, 1 over 25 ms | apply p50 4.20 max 24.21 ms | region+clip updates 28 | readback mismatching frames 0 | DPI change: p=0.26 scale 1->1.75 | crossing, box change
+2026-11-17 20:49:04.033 glide: m1 bottom-middle -> m1 right-middle | 21 frames, intervals p50 17.6 p95 23.0 max 26.3 ms, 1 over 25 ms | apply p50 7.96 max 12.39 ms | region+clip updates 21 | readback mismatching frames 0 | box change
+2026-11-17 20:49:07.425 glide: m1 right-middle -> m0 right-middle | 30 frames, intervals p50 9.2 p95 18.7 max 41.7 ms, 1 over 25 ms | apply p50 4.62 max 26.60 ms | region+clip updates 31 | readback mismatching frames 0 | DPI change: p=0.14 scale 1.75->1 | crossing, box change
+2026-11-17 20:49:10.824 glide: m0 right-middle -> m1 bottom-middle | 23 frames, intervals p50 16.2 p95 24.7 max 38.6 ms, 1 over 25 ms | apply p50 6.68 max 31.68 ms | region+clip updates 24 | readback mismatching frames 0 | DPI change: p=0.32 scale 1->1.75 | crossing, box change
+2026-11-17 20:49:14.204 glide: m1 bottom-middle -> m0 bottom-middle | 22 frames, intervals p50 13.1 p95 22.7 max 63.2 ms, 1 over 25 ms | apply p50 6.10 max 54.83 ms | region+clip updates 23 | readback mismatching frames 0 | DPI change: p=0.32 scale 1.75->1 | crossing, box change
+2026-11-17 20:49:14.214 place test cycle 1: 13 glides, 493 readback checks, 0 mismatching
+2026-11-17 20:49:14.215 place test: cycles done; resting 15 s, then quitting
+2026-11-17 20:49:29.217 place test: quitting
+2026-11-17 20:49:29.218 DRIFTBAR_NO_TAKEOVER=1: restore skipped (nothing was taken over)

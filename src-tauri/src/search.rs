@@ -422,16 +422,25 @@ fn focused_now(app: &AppHandle) -> bool {
     window(app).and_then(|w| w.is_focused().map_err(|e| e.to_string())).unwrap_or(false)
 }
 
-/// Above the dock: centered on the dock window, its bottom `GAP_ABOVE_DOCK` above the dock window's top (the
-/// dock window is exactly the full dock's height, bottom-aligned with the capsule).
+/// Next to the dock's capsule: above it when the dock is low on its monitor, below it when high (M2 spots).
 fn place(app: &AppHandle, w: &WebviewWindow) -> Result<(), String> {
     let scale = w.scale_factor().map_err(|e| e.to_string())?;
     let size = w.outer_size().map_err(|e| e.to_string())?;
-    let (x, y) = match app.get_webview_window("dock") {
-        Some(dock) => {
-            let pos = dock.outer_position().map_err(|e| e.to_string())?;
-            let ds = dock.outer_size().map_err(|e| e.to_string())?;
-            (pos.x + (ds.width as i32 - size.width as i32) / 2, pos.y - (GAP_ABOVE_DOCK * scale).round() as i32 - size.height as i32)
+    // Next to the dock's capsule(s) on screen (T14: the dock window is a larger box, not the capsule). Above a dock
+    // in the lower half of its monitor, below one in the upper half; kept inside that monitor's work area.
+    let (x, y) = match crate::glide::capsule_on_screen() {
+        Some(c) => {
+            let gap = (GAP_ABOVE_DOCK * scale).round() as i32;
+            let (cx, cy, cw, ch) = (c.x.round() as i32, c.y.round() as i32, c.w.round() as i32, c.h.round() as i32);
+            let mon = app.monitor_from_point(c.x + c.w / 2.0, c.y + c.h / 2.0).ok().flatten().or_else(|| app.primary_monitor().ok().flatten());
+            let (wx, wy, ww, wh) = match &mon {
+                Some(m) => (m.work_area().position.x, m.work_area().position.y, m.work_area().size.width as i32, m.work_area().size.height as i32),
+                None => (cx, cy - 10_000, cw, 20_000),
+            };
+            let x = (cx + (cw - size.width as i32) / 2).clamp(wx, (wx + ww - size.width as i32).max(wx));
+            let lower = cy + ch / 2 > wy + wh / 2;
+            let y = if lower { cy - gap - size.height as i32 } else { cy + ch + gap };
+            (x, y.clamp(wy, (wy + wh - size.height as i32).max(wy)))
         }
         None => {
             let mon = app.primary_monitor().map_err(|e| e.to_string())?.ok_or("no primary monitor")?;

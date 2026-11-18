@@ -1,4 +1,4 @@
-//! Driftbar backend entry point. Owned by T02 and frozen for waves 2 and 3: builders don't edit this file.
+//! Driftbar backend entry point. Owned by T02 (frozen for M1 waves 2 and 3), then by T14 for M2's moving dock.
 //!
 //! # Registration pattern (the T02 seam)
 //! Every feature module is registered here **once**, already done for all of milestone 1:
@@ -12,6 +12,16 @@
 //! - Events: modules emit with `app.emit_to("dock", "<event>", payload)` (the names are in each stub's header).
 //!
 //! Core commands (the dock window itself) stay in this file and have no module prefix.
+//!
+//! # M2 (T14): the moving dock
+//! - The dock window is a fixed logical box placed by `glide.rs` (`layout_dock` sets it up at M1's place, the
+//!   primary monitor's bottom middle). The page reports capsule sizes with `set_dock_shapes`; `glide.rs` lays them
+//!   out at the placement's anchor and sets the window region (the union of one or two capsules) and backdrop clips.
+//! - Moving: `dock_state::place(app, monitor, spot)` (the `dock_place` command; T15 and T17 call the function). The
+//!   page follows the `dock-placement` event; `get_dock_layout` returns the last one.
+//! - Display changes (`windows::watch_displays`, and the dock's own scale changes) re-lay the dock out after a
+//!   debounce ([`DISPLAY_DEBOUNCE`]).
+//! - `DRIFTBAR_PLACE_TEST=1`: a debug cycle through the spots, the B pair, the pill and both monitors ([`place_test`]).
 
 mod apps;
 mod autostart;
@@ -19,8 +29,10 @@ mod backdrop;
 mod capture;
 mod config;
 mod dock_state;
+mod glide;
 mod hotkey;
 mod media;
+mod placement;
 mod power;
 mod runlog;
 mod search;
@@ -177,56 +189,41 @@ fn dock_startup(app: AppHandle, error: Option<String>) {
     }
 }
 
-/// Sizes the dock window **once** to the maximum dock width: the primary monitor's work-area width minus
-/// `margin` on each side (logical px, from the tokens), `height` tall, bottom center, `offset` above the
-/// work area's bottom. Returns the window's logical width. The window never resizes after this. The visible
-/// capsule is only the window region (`set_dock_shape`), so slot width changes can't make it flicker.
+/// Sizes and places the dock window (T14): a fixed logical box (`glide::box_logical`) at the first placement, M1's
+/// place (bottom middle of the primary monitor, `offset` above its work area). `height` is the dock's height and
+/// `margin` the gap kept to the monitor's sides (logical px, from the tokens). Returns the first `layout` placement
+/// event: the box, the widest horizontal capsule and the anchor the page lays its capsules out at. The window's logical
+/// size never changes after this; the visible glass is only the window region (`set_dock_shapes`), so slot width
+/// changes can't make it flicker.
 #[tauri::command]
-fn layout_dock(app: AppHandle, height: f64, offset: f64, margin: f64) -> Result<f64, String> {
+fn layout_dock(app: AppHandle, height: f64, offset: f64, margin: f64) -> Result<glide::PlacementEvent, String> {
     if simulated_failure_by_env() == SimulatedFailure::Error {
         return Err("DRIFTBAR_SIMULATE_STARTUP_FAILURE=error: simulated layout_dock failure".into());
     }
     let dock = dock_window(&app)?;
-    let mon = app.primary_monitor().map_err(|e| e.to_string())?.ok_or("no primary monitor")?;
-    let scale = mon.scale_factor();
-    let wa = mon.work_area();
-    let w = max_dock_width(wa.size.width as i32, (margin * scale).round() as i32);
-    let (h, off) = ((height * scale).round() as i32, (offset * scale).round() as i32);
-    dock.set_size(tauri::PhysicalSize::new(w as u32, h as u32)).map_err(|e| e.to_string())?;
-    let x = wa.position.x + (wa.size.width as i32 - w) / 2;
-    let y = wa.position.y + wa.size.height as i32 - off - h;
-    dock.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
-    Ok(w as f64 / scale)
+    let hwnd = dock.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    glide::layout_window(&app, hwnd, height, offset, margin)
 }
 
-/// The max dock width in physical px: the work area minus a margin on each side (at least 1 px).
-fn max_dock_width(work_area_width: i32, margin: i32) -> i32 {
-    (work_area_width - 2 * margin).max(1)
-}
-
-/// Clips the dock window to a capsule of `width` × `height` (logical px), bottom-centered. Everything
-/// outside it is not drawn and clicks fall through, so the window can stay at full-dock size while the
-/// visible glass animates between pill and dock without resizing the webview.
+/// The page's capsule sizes for an orientation (logical px): `{ main: { w, h }, island?: { w, h }, gap? }`. At rest the
+/// backend lays them out at the placement's anchor and clips the window to them (the union of the capsules, two
+/// backdrop sprites for option B). Everything outside is not drawn and clicks fall through. Main thread (sync).
 #[tauri::command]
-fn set_dock_shape(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
-    let dock = dock_window(&app)?;
-    let scale = dock.scale_factor().map_err(|e| e.to_string())?;
-    let size = dock.inner_size().map_err(|e| e.to_string())?;
-    let (ww, wh) = (size.width as i32, size.height as i32);
-    let w = ((width * scale).round() as i32).clamp(1, ww);
-    let h = ((height * scale).round() as i32).clamp(1, wh);
-    let x = (ww - w) / 2;
-    let y = wh - h;
-    let d = w.min(h);
-    let hwnd = win32::Win32::Foundation::HWND(dock.hwnd().map_err(|e| e.to_string())?.0);
-    unsafe {
-        use win32::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-        // +1: region right/bottom edges are exclusive. The system owns the region after SetWindowRgn.
-        let rgn = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, d, d);
-        SetWindowRgn(hwnd, Some(rgn), true);
-    }
-    backdrop::set_shape(x as f32, y as f32, w as f32, h as f32);
-    Ok(())
+fn set_dock_shapes(orientation: dock_state::Orientation, shapes: glide::Shapes) {
+    glide::set_shapes(orientation, shapes);
+}
+
+/// Moves the dock to `spot` on `monitor` (a `Monitor::id`; an unknown one goes to the primary's bottom middle). The
+/// page follows the `dock-placement` events.
+#[tauri::command]
+fn dock_place(app: AppHandle, monitor: String, spot: dock_state::Spot) {
+    dock_state::place(&app, &monitor, spot);
+}
+
+/// The last `dock-placement` event (layout, start or end), or null before `layout_dock`.
+#[tauri::command]
+fn get_dock_layout() -> Option<glide::PlacementEvent> {
+    glide::snapshot()
 }
 
 /// Shows the dock (without taking focus) once the front end has painted its first frame, so there is
@@ -243,6 +240,7 @@ fn dock_ready(app: AppHandle) -> Result<(), String> {
         Ok(()) => {
             startup_event(&app, taskbar::StartupEvent::Ready, String::new());
             taskbar::log("dock shown");
+            place_test(&app);
             Ok(())
         }
         Err(e) => {
@@ -411,9 +409,9 @@ type Handler = Box<dyn Fn(Invoke<Wry>) -> bool + Send + Sync>;
 
 /// Command-name prefix → owning module (same order as [`module_handlers`]). No prefix is a prefix of
 /// another, and none matches a core command (both tested).
-const ROUTES: [&str; 9] = ["apps_", "window_list_", "status_", "media_", "autostart_", "runlog_", "search_", "power_", "hotkey_"];
+const ROUTES: [&str; 10] = ["apps_", "window_list_", "status_", "media_", "autostart_", "runlog_", "search_", "power_", "hotkey_", "placement_"];
 
-fn module_handlers() -> [Handler; 9] {
+fn module_handlers() -> [Handler; 10] {
     [
         Box::new(apps::handler()),
         Box::new(window_list::handler()),
@@ -424,6 +422,7 @@ fn module_handlers() -> [Handler; 9] {
         Box::new(search::handler()),
         Box::new(power::handler()),
         Box::new(hotkey::handler()),
+        Box::new(placement::handler()),
     ]
 }
 
@@ -434,7 +433,7 @@ fn route(command: &str) -> Option<usize> {
 
 fn invoke_handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
     let modules = module_handlers();
-    let core: Handler = Box::new(tauri::generate_handler![app_info, get_dock_mode, layout_dock, set_dock_shape, dock_ready, dock_startup, dock_hide, window_ready, show_dock_menu, get_glass]);
+    let core: Handler = Box::new(tauri::generate_handler![app_info, get_dock_mode, layout_dock, set_dock_shapes, dock_place, get_dock_layout, dock_ready, dock_startup, dock_hide, window_ready, show_dock_menu, get_glass]);
     move |invoke: Invoke<Wry>| match route(invoke.message.command()) {
         Some(i) => modules[i](invoke),
         None => core(invoke),
@@ -453,11 +452,106 @@ pub(crate) fn update_dock_state(app: &AppHandle, f: impl FnOnce(DockState) -> Do
 }
 
 fn start_dock_state(app: &AppHandle) {
-    let initial = dock_state::decide(Mode::Full, windows::current_foreground());
+    // The place test drives the mode itself (full, then the pill step), so the run is the same whatever window is in
+    // front: the foreground watcher's decisions are ignored while it is on.
+    let initial = if place_test_enabled() { Mode::Full } else { dock_state::decide(Mode::Full, windows::current_foreground()) };
     app.manage(DockMode::new(initial));
     let handle = app.clone();
     windows::watch_foreground(move |fg| {
-        update_dock_state(&handle, |s| s.foreground(fg));
+        if !place_test_enabled() {
+            update_dock_state(&handle, |s| s.foreground(fg));
+        }
+    });
+}
+
+/// `DRIFTBAR_PLACE_TEST=1`, read once.
+pub(crate) fn place_test_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DRIFTBAR_PLACE_TEST").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// A display change re-lays the dock out this long after the last related message (SPEC-M2 #1: within 2 s).
+const DISPLAY_DEBOUNCE: Duration = Duration::from_millis(400);
+static DISPLAY_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Debounces display, scaling and settings messages (WM_SETTINGCHANGE comes in bursts), then re-reads the monitors on
+/// the main thread. Never touches the glide engine from the message's own thread (re-entrancy, see `glide.rs`).
+fn on_display_message(app: &AppHandle, why: &'static str) {
+    let generation = DISPLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(DISPLAY_DEBOUNCE);
+        if DISPLAY_GEN.load(Ordering::SeqCst) == generation {
+            let a = app.clone();
+            let _ = app.run_on_main_thread(move || glide::display_event(&a, why));
+        }
+    });
+}
+
+/// `DRIFTBAR_PLACE_TEST=1` (T14, off by default): once the dock is shown, cycle it through the spots with the real
+/// machinery so the Lead can watch, logging one `glide:` line per step and a `place test cycle` summary.
+/// `DRIFTBAR_PLACE_TEST_CYCLES=n` quits after n cycles and a 15 s rest (a sampler can measure "at rest").
+fn place_test(app: &AppHandle) {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if !place_test_enabled() || STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let cycles: Option<u32> = std::env::var("DRIFTBAR_PLACE_TEST_CYCLES").ok().and_then(|v| v.trim().parse().ok()).filter(|n| *n > 0);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        use dock_state::Spot::*;
+        const DWELL: Duration = Duration::from_secs(3);
+        let monitors = windows::monitors();
+        let id = |i: usize| monitors.get(i).map(|m| m.id.clone());
+        let Some(m0) = id(0) else { return };
+        #[derive(Clone)]
+        enum Step {
+            Go(String, dock_state::Spot),
+            Pill(bool),
+        }
+        let mut steps: Vec<Step> = [BottomRight, TopRight, TopMiddle, TopLeft, BottomLeft, LeftMiddle].into_iter().map(|s| Step::Go(m0.clone(), s)).collect();
+        steps.extend([Step::Pill(true), Step::Pill(false), Step::Go(m0.clone(), RightMiddle), Step::Go(m0.clone(), BottomMiddle)]);
+        if let Some(m1) = id(1) {
+            steps.extend([Step::Go(m1.clone(), BottomMiddle), Step::Go(m1.clone(), RightMiddle), Step::Go(m0.clone(), RightMiddle), Step::Go(m1.clone(), BottomMiddle), Step::Go(m0.clone(), BottomMiddle)]);
+        }
+        taskbar::log(&format!("place test: ON, {} monitors, {} steps per cycle, cycles {cycles:?}", monitors.len(), steps.len()));
+        let mut cycle = 0;
+        loop {
+            cycle += 1;
+            let (checks0, mismatches0) = glide::readback_count();
+            let mut glides = 0;
+            for step in &steps {
+                std::thread::sleep(DWELL);
+                match step {
+                    Step::Go(m, s) => {
+                        let before = glide::test_steps_done();
+                        dock_state::place(&app, m, *s);
+                        let t0 = Instant::now();
+                        while glide::test_steps_done() == before && t0.elapsed() < Duration::from_secs(3) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        glides += 1;
+                    }
+                    // The pill at the current spot through the real path: the backend mode -> the page's collapse ->
+                    // set_dock_shapes (the foreground watcher is ignored during the test, see start_dock_state).
+                    Step::Pill(on) => {
+                        let mode = if *on { Mode::Pill } else { Mode::Full };
+                        taskbar::log(&format!("place test: mode -> {mode:?}"));
+                        update_dock_state(&app, |_| DockState::new(mode));
+                    }
+                }
+            }
+            let (checks, mismatches) = glide::readback_count();
+            taskbar::log(&format!("place test cycle {cycle}: {glides} glides, {} readback checks, {} mismatching", checks - checks0, mismatches - mismatches0));
+            if cycles.is_some_and(|c| cycle >= c) {
+                taskbar::log("place test: cycles done; resting 15 s, then quitting");
+                std::thread::sleep(Duration::from_secs(15));
+                taskbar::log("place test: quitting");
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || a.exit(0));
+                return;
+            }
+        }
     });
 }
 
@@ -593,6 +687,9 @@ pub fn run() {
             search::init(handle);
             power::init(handle);
             hotkey::init(handle);
+            placement::init(handle);
+            let h = handle.clone();
+            windows::watch_displays(move |why| on_display_message(&h, why));
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -620,6 +717,15 @@ pub fn run() {
             },
             // Every time the panel gets focus (hotkey, dock button), watch for its dismissal (fix 3).
             WindowEvent::Focused(true) if window.label() == SEARCH => watch_panel_dismissal(window.app_handle()),
+            // The dock's own DPI changed (a crossing, or the user re-scaled its monitor).
+            WindowEvent::ScaleFactorChanged { .. } if window.label() == "dock" => {
+                // At rest: re-apply at the new scale right away (posted, never inside the WM_DPICHANGED call), then the
+                // debounced monitor re-read. During a glide the engine ignores the first and defers the second.
+                let app = window.app_handle().clone();
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || glide::dock_scale_changed(&a));
+                on_display_message(window.app_handle(), "dock scale changed");
+            }
             _ => {}
         })
         .build(tauri::generate_context!())
@@ -728,7 +834,7 @@ mod tests {
         use crate::windows::Foreground;
         use std::sync::Arc;
         let m = Arc::new(DockMode::new(Mode::Full));
-        let maxed = Foreground::App { on_primary: true, covers_monitor: true };
+        let maxed = Foreground::App { on_dock_monitor: true, covers_monitor: true };
         let threads: Vec<_> = (0..4)
             .map(|i| {
                 let m = m.clone();
@@ -776,19 +882,13 @@ mod tests {
                 assert!(i == j || !b.starts_with(a), "{a} is a prefix of {b}");
             }
         }
-        for core in ["app_info", "get_dock_mode", "layout_dock", "set_dock_shape", "dock_ready", "dock_startup", "dock_hide", "window_ready", "show_dock_menu", "get_glass"] {
+        for core in ["app_info", "get_dock_mode", "layout_dock", "set_dock_shapes", "dock_place", "get_dock_layout", "dock_ready", "dock_startup", "dock_hide", "window_ready", "show_dock_menu", "get_glass"] {
             assert_eq!(route(core), None, "core command {core} would be routed to a module");
         }
         assert_eq!(route("apps_list"), Some(0));
         assert_eq!(route("window_list_get"), Some(1));
         assert_eq!(route("hotkey_get"), Some(8));
-    }
-
-    #[test]
-    fn dock_is_the_work_area_minus_margins() {
-        assert_eq!(max_dock_width(1920, 12), 1896);
-        assert_eq!(max_dock_width(2880, 18), 2844);
-        assert_eq!(max_dock_width(10, 12), 1);
+        assert_eq!(route("placement_config"), Some(9));
     }
 
     #[test]

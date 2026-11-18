@@ -3,8 +3,8 @@
 //! foreground window ask for".
 //!
 //! - `Full`: desktop, or a normal window.
-//! - `Pill`: a maximized window on the primary monitor.
-//! - `Hidden`: a true fullscreen window on the primary monitor (video, game, F11). The front end hides the dock window
+//! - `Pill`: a maximized window on **the dock's monitor** (M1 said "primary"; M2/T14 generalizes it, since the dock moves).
+//! - `Hidden`: a true fullscreen window on the dock's monitor (video, game, F11). The front end hides the dock window
 //!   natively (`dock_hide`), so nothing is drawn and the bottom edge catches no hover.
 //!
 //! Force expand (the hotkey, T04): [`force_expand`]. It also works from `Hidden`. A forced `Full` remembers the mode
@@ -17,6 +17,7 @@
 use crate::windows::Foreground;
 use serde::Serialize;
 use tauri::AppHandle;
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -33,9 +34,9 @@ pub fn decide(prev: Mode, fg: Foreground) -> Mode {
     match fg {
         Foreground::Unknown | Foreground::Own | Foreground::Shell => prev,
         Foreground::Desktop => Mode::Full,
-        Foreground::Fullscreen { on_primary: true } => Mode::Hidden,
-        Foreground::Fullscreen { on_primary: false } => Mode::Full,
-        Foreground::App { on_primary: true, covers_monitor: true } => Mode::Pill,
+        Foreground::Fullscreen { on_dock_monitor: true } => Mode::Hidden,
+        Foreground::Fullscreen { on_dock_monitor: false } => Mode::Full,
+        Foreground::App { on_dock_monitor: true, covers_monitor: true } => Mode::Pill,
         Foreground::App { .. } => Mode::Full,
     }
 }
@@ -96,18 +97,109 @@ pub fn release_force(app: &AppHandle) {
     }
 }
 
+
+// --- M2 (T14): where the dock is -------------------------------------------------------------------------------------
+
+/// The eight dock spots (SPEC-M2 #2). Same order as `capture::SPOTS` (T10), so a score array indexes both; T15 is asked
+/// to make `capture.rs` use this type (handoff request). Serialized as the IPC / config strings (`"bottom-middle"`, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Spot {
+    BottomLeft,
+    BottomMiddle,
+    BottomRight,
+    TopLeft,
+    TopMiddle,
+    TopRight,
+    LeftMiddle,
+    RightMiddle,
+}
+
+#[allow(dead_code)] // the score order T15 indexes by (tests use it here)
+pub const SPOTS: [Spot; 8] =
+    [Spot::BottomLeft, Spot::BottomMiddle, Spot::BottomRight, Spot::TopLeft, Spot::TopMiddle, Spot::TopRight, Spot::LeftMiddle, Spot::RightMiddle];
+
+impl Spot {
+    /// The side spots carry the vertical dock (option B, DECISIONS #34).
+    pub fn orientation(self) -> Orientation {
+        match self {
+            Spot::LeftMiddle | Spot::RightMiddle => Orientation::Vertical,
+            _ => Orientation::Horizontal,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Spot::BottomLeft => "bottom-left",
+            Spot::BottomMiddle => "bottom-middle",
+            Spot::BottomRight => "bottom-right",
+            Spot::TopLeft => "top-left",
+            Spot::TopMiddle => "top-middle",
+            Spot::TopRight => "top-right",
+            Spot::LeftMiddle => "left-middle",
+            Spot::RightMiddle => "right-middle",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    Horizontal,
+    Vertical,
+}
+
+/// The dock's place, alongside its mode: which monitor (its stable id, see `windows::Monitor::id`), which spot, and
+/// the orientation that spot implies. Pure; the glide engine (`glide.rs`) owns the live one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Placement {
+    pub monitor: String,
+    pub spot: Spot,
+    pub orientation: Orientation,
+}
+
+impl Placement {
+    pub fn new(monitor: impl Into<String>, spot: Spot) -> Self {
+        Placement { monitor: monitor.into(), spot, orientation: spot.orientation() }
+    }
+}
+
+/// M1's place: bottom middle of the primary monitor. Also where the dock goes when its monitor disappears.
+pub fn home(monitors: &[crate::windows::Monitor]) -> Option<Placement> {
+    let primary = monitors.iter().find(|m| m.primary).or(monitors.first())?;
+    Some(Placement::new(primary.id.clone(), Spot::BottomMiddle))
+}
+
+/// Where `want` can really go on these monitors (a request, a display change, a saved spot):
+/// - its monitor is gone: the primary monitor's bottom middle (SPEC-M2 #1, T14);
+/// - a side spot whose option-B pair doesn't fit that monitor's height: bottom middle there (STYLE "Vertical dock",
+///   DECISIONS #34: the side spots are skipped on that monitor);
+/// - otherwise unchanged. None only with no monitors at all.
+pub fn resolve(want: &Placement, monitors: &[crate::windows::Monitor]) -> Option<Placement> {
+    let Some(m) = monitors.iter().find(|m| m.id == want.monitor) else { return home(monitors) };
+    if want.spot.orientation() == Orientation::Vertical && !crate::glide::pair_fits(m) {
+        return Some(Placement::new(m.id.clone(), Spot::BottomMiddle));
+    }
+    Some(Placement::new(m.id.clone(), want.spot))
+}
+
+/// Moves the dock (glides when visible) to `spot` on `monitor`. The one entry point for every mover: T15's automatic
+/// placement, T17's drag, the `dock_place` command and the `DRIFTBAR_PLACE_TEST` cycle. Any thread.
+pub fn place(app: &AppHandle, monitor: &str, spot: Spot) {
+    crate::glide::request(app, Placement::new(monitor, spot));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const MAXED: Foreground = Foreground::App { on_primary: true, covers_monitor: true };
-    const WINDOWED: Foreground = Foreground::App { on_primary: true, covers_monitor: false };
-    const MAXED_SECONDARY: Foreground = Foreground::App { on_primary: false, covers_monitor: true };
-    const FULLSCREEN: Foreground = Foreground::Fullscreen { on_primary: true };
-    const FULLSCREEN_SECONDARY: Foreground = Foreground::Fullscreen { on_primary: false };
+    const MAXED: Foreground = Foreground::App { on_dock_monitor: true, covers_monitor: true };
+    const WINDOWED: Foreground = Foreground::App { on_dock_monitor: true, covers_monitor: false };
+    const MAXED_SECONDARY: Foreground = Foreground::App { on_dock_monitor: false, covers_monitor: true };
+    const FULLSCREEN: Foreground = Foreground::Fullscreen { on_dock_monitor: true };
+    const FULLSCREEN_SECONDARY: Foreground = Foreground::Fullscreen { on_dock_monitor: false };
 
     #[test]
-    fn maximized_on_primary_is_pill() {
+    fn maximized_on_dock_monitor_is_pill() {
         assert_eq!(decide(Mode::Full, MAXED), Mode::Pill);
     }
 
@@ -132,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_on_primary_hides_from_any_mode() {
+    fn fullscreen_on_dock_monitor_hides_from_any_mode() {
         for m in [Mode::Full, Mode::Pill, Mode::Hidden] {
             assert_eq!(decide(m, FULLSCREEN), Mode::Hidden);
         }
@@ -254,6 +346,55 @@ mod tests {
     fn release_after_a_real_event_ended_the_force_uses_the_new_mode() {
         let s = DockState::new(Mode::Hidden).force().foreground(MAXED);
         assert_eq!(s.release(Foreground::Unknown), DockState::new(Mode::Pill));
+    }
+
+
+    // --- T14: the placement state ---
+
+    #[test]
+    fn spots_serialize_as_their_names_and_the_sides_are_vertical() {
+        for s in SPOTS {
+            assert_eq!(serde_json::to_value(s).unwrap(), serde_json::json!(s.name()));
+            assert_eq!(serde_json::from_value::<Spot>(serde_json::json!(s.name())).unwrap(), s);
+            let vertical = matches!(s, Spot::LeftMiddle | Spot::RightMiddle);
+            assert_eq!(s.orientation() == Orientation::Vertical, vertical);
+        }
+        assert_eq!(SPOTS.len(), 8);
+        let p = Placement::new("m1", Spot::RightMiddle);
+        assert_eq!(serde_json::to_value(&p).unwrap(), serde_json::json!({ "monitor": "m1", "spot": "right-middle", "orientation": "vertical" }));
+    }
+
+    #[test]
+    fn home_is_the_primary_bottom_middle() {
+        use crate::glide::Rect;
+        use crate::windows::Monitor;
+        let m = |id: &str, primary| Monitor { id: id.into(), bounds: Rect::new(0.0, 0.0, 1.0, 1.0), work: Rect::new(0.0, 0.0, 1.0, 1.0), scale: 1.0, primary };
+        assert_eq!(home(&[m("a", false), m("p", true)]), Some(Placement::new("p", Spot::BottomMiddle)));
+        assert_eq!(home(&[m("a", false)]), Some(Placement::new("a", Spot::BottomMiddle)), "no primary flag: the first");
+        assert_eq!(home(&[]), None);
+    }
+
+    #[test]
+    fn pill_and_hidden_follow_the_dock_monitor_at_any_spot() {
+        // The mode logic only asks "is it on the dock's monitor" (windows::is_dock_monitor decides that per spot).
+        let on = Foreground::App { on_dock_monitor: true, covers_monitor: true };
+        let off = Foreground::App { on_dock_monitor: false, covers_monitor: true };
+        assert_eq!(decide(Mode::Full, on), Mode::Pill);
+        assert_eq!(decide(Mode::Pill, off), Mode::Full);
+        assert_eq!(decide(Mode::Full, Foreground::Fullscreen { on_dock_monitor: true }), Mode::Hidden);
+        assert_eq!(decide(Mode::Hidden, Foreground::Unknown), Mode::Hidden, "DECISIONS #23 kept");
+    }
+
+
+    #[test]
+    fn hidden_on_m0_then_placed_on_m1_is_re_decided_there() {
+        // T14 review fix 2: fullscreen on m0 hid the dock; it jumps to m1 (hidden, so a jump). The re-decide after
+        // the jump reads the same fullscreen window, which is now NOT on the dock's monitor: full.
+        let hidden = DockState::new(Mode::Full).foreground(Foreground::Fullscreen { on_dock_monitor: true });
+        assert_eq!(hidden.mode, Mode::Hidden);
+        assert_eq!(hidden.foreground(Foreground::Fullscreen { on_dock_monitor: false }).mode, Mode::Full);
+        // And an unreadable foreground keeps it hidden (DECISIONS #23).
+        assert_eq!(hidden.foreground(Foreground::Unknown).mode, Mode::Hidden);
     }
 
     #[test]

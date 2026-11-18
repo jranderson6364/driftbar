@@ -1,0 +1,32 @@
+2026-11-17 19:47:21.003 launch v0.1.0
+2026-11-17 19:47:21.004 DRIFTBAR_NO_TAKEOVER=1: taskbar takeover skipped (no crash-recovery restore either; the taskbar is untouched)
+2026-11-17 19:47:21.010 backdrop attached
+2026-11-17 19:47:21.111 placement: m0 \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } work Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 } scale 1 primary true
+2026-11-17 19:47:21.111 placement: m1 \\?\DISPLAY#SDC416D#4&17094a72&1&UID8388688#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bounds Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } work Rect { x: -2880.0, y: -435.0, w: 2880.0, h: 1800.0 } scale 1.75 primary false
+2026-11-17 19:47:21.114 placement: box 1621x778 logical (max horizontal capsule 1605); window Rect { x: 150.0, y: 298.0, w: 1621.0, h: 778.0 } at \\?\DISPLAY#HGC2700#4&17094a72&1&UID4145#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7} bottom-middle
+2026-11-17 19:47:21.133 placement: first page shape 48x28 logical; window Rect { x: 150.0, y: 298.0, w: 1621.0, h: 778.0 }; capsule on screen Rect { x: 936.0, y: 1040.0, w: 48.0, h: 28.0 }
+2026-11-17 19:47:21.146 startup: dock ready 140 ms after launch (deadline 5 s); takeover kept
+2026-11-17 19:47:21.146 dock shown
+2026-11-17 19:47:21.150 place test: ON, 2 monitors, 14 steps per cycle, cycles Some(1)
+2026-11-17 19:47:24.506 glide: m0 bottom-middle -> m0 bottom-right | 40 frames, intervals p50 8.4 p95 8.9 max 17.0 ms, 0 over 25 ms | apply p50 3.41 max 7.82 ms | region+clip updates 38 | readback mismatching frames 0
+2026-11-17 19:47:27.880 glide: m0 bottom-right -> m0 top-right | 41 frames, intervals p50 8.3 p95 9.6 max 16.8 ms, 0 over 25 ms | apply p50 3.45 max 6.02 ms | region+clip updates 38 | readback mismatching frames 0
+2026-11-17 19:47:31.247 glide: m0 top-right -> m0 top-middle | 41 frames, intervals p50 8.4 p95 9.2 max 16.9 ms, 0 over 25 ms | apply p50 3.61 max 4.75 ms | region+clip updates 37 | readback mismatching frames 0
+2026-11-17 19:47:34.614 glide: m0 top-middle -> m0 top-left | 41 frames, intervals p50 8.3 p95 9.0 max 17.1 ms, 0 over 25 ms | apply p50 3.24 max 4.26 ms | region+clip updates 37 | readback mismatching frames 0
+2026-11-17 19:47:37.980 glide: m0 top-left -> m0 bottom-left | 40 frames, intervals p50 8.3 p95 9.0 max 16.8 ms, 0 over 25 ms | apply p50 3.29 max 6.78 ms | region+clip updates 37 | readback mismatching frames 0
+2026-11-17 19:47:41.345 glide: m0 bottom-left -> m0 left-middle | 40 frames, intervals p50 8.2 p95 9.7 max 17.1 ms, 0 over 25 ms | apply p50 3.50 max 7.54 ms | region+clip updates 35 | readback mismatching frames 0
+2026-11-17 19:47:44.357 place test: mode -> Pill
+2026-11-17 19:47:47.360 place test: mode -> Pill
+2026-11-17 19:47:50.721 glide: m0 left-middle -> m0 right-middle | 40 frames, intervals p50 8.4 p95 9.4 max 16.8 ms, 0 over 25 ms | apply p50 3.42 max 8.29 ms | region+clip updates 38 | readback mismatching frames 0
+2026-11-17 19:47:54.088 glide: m0 right-middle -> m0 bottom-middle | 40 frames, intervals p50 8.3 p95 9.1 max 16.9 ms, 0 over 25 ms | apply p50 3.42 max 9.48 ms | region+clip updates 38 | readback mismatching frames 0
+2026-11-17 19:47:57.456 glide: m0 bottom-middle -> m1 bottom-middle | 24 frames, intervals p50 17.0 p95 17.4 max 29.7 ms, 1 over 25 ms | apply p50 4.50 max 20.06 ms | region+clip updates 25 | readback mismatching frames 0 | DPI change: p=0.21 scale 1->1.75 | crossing
+2026-11-17 19:47:57.457 dock mode: Full (seq 1)
+2026-11-17 19:48:00.490 ERROR backdrop: creating the island sprite failed: The parameter is incorrect. (0x80070057); the island has no blur
+2026-11-17 19:48:00.822 glide: m1 bottom-middle -> m1 right-middle | 21 frames, intervals p50 16.9 p95 22.8 max 29.2 ms, 1 over 25 ms | apply p50 6.80 max 12.63 ms | region+clip updates 21 | readback mismatching frames 21 | mismatches: p=0.05: island has no backdrop sprite / p=0.10: island has no backdrop sprite / p=0.14: island has no backdrop sprite / p=0.20: island has no backdrop sprite
+2026-11-17 19:48:00.828 placement: readback mismatch after a page shape: island has no backdrop sprite
+2026-11-17 19:48:04.188 glide: m1 right-middle -> m1 bottom-middle | 24 frames, intervals p50 14.0 p95 24.9 max 25.8 ms, 1 over 25 ms | apply p50 6.20 max 11.40 ms | region+clip updates 24 | readback mismatching frames 23 | mismatches: p=0.05: island has no backdrop sprite / p=0.10: island has no backdrop sprite / p=0.14: island has no backdrop sprite / p=0.21: island has no backdrop sprite
+2026-11-17 19:48:07.557 glide: m1 bottom-middle -> m0 bottom-middle | 28 frames, intervals p50 9.2 p95 17.5 max 37.7 ms, 1 over 25 ms | apply p50 3.88 max 25.91 ms | region+clip updates 28 | readback mismatching frames 0 | DPI change: p=0.51 scale 1.75->1 | crossing
+2026-11-17 19:48:07.557 dock mode: Pill (seq 2)
+2026-11-17 19:48:07.564 place test cycle 1: 12 glides, 462 readback checks, 45 mismatching
+2026-11-17 19:48:07.565 place test: cycles done; resting 15 s, then quitting
+2026-11-17 19:48:22.569 place test: quitting
+2026-11-17 19:48:22.572 DRIFTBAR_NO_TAKEOVER=1: restore skipped (nothing was taken over)
