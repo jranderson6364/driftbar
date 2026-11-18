@@ -578,6 +578,13 @@ pub fn start_action(to: &Placement, at_rest: &Placement, heading: Option<&Placem
     StartAction::Glide { cross: window_monitor != Some(to_monitor) || (window_scale - to_scale).abs() > 1e-9 }
 }
 
+/// Whether a move decides the destination's mode (pill / full / hidden) at its start rather than on landing: a teleport
+/// does, so the dock grows in straight in the right shape (and not at all when hidden there). A same-monitor glide keeps
+/// the monitor, so the landing re-decide is enough; a jump re-decides as it lands, before any frame shows.
+pub fn redecide_at_start(action: &StartAction) -> bool {
+    matches!(action, StartAction::Glide { cross: true })
+}
+
 /// Calls that arrive while the engine is out of its cell (a Win32 call re-entered the main thread): the latest
 /// sizes per orientation and the latest move request, replayed once the engine is back (T14 review fix 3).
 #[derive(Debug, PartialEq)]
@@ -781,8 +788,14 @@ mod win {
                 start(app, p);
             }
         }
-        if REDECIDE.swap(false, Ordering::SeqCst) && !crate::place_test_enabled() {
-            // The dock may now be on another monitor: re-decide pill / hidden from the foreground window there.
+        if REDECIDE.swap(false, Ordering::SeqCst) {
+            redecide(app);
+        }
+    }
+
+    /// The dock may now be on another monitor: re-decide pill / hidden from the foreground window there.
+    fn redecide(app: &AppHandle) {
+        if !crate::place_test_enabled() {
             let fg = crate::windows::current_foreground();
             crate::update_dock_state(app, |s| s.foreground(fg));
         }
@@ -1146,11 +1159,23 @@ mod win {
             });
             e.pin = pin_of(&e.anchor);
             let ev = e.event("start", 0.0, ms, cross, 1.0, to_anchor, &to);
-            Some((e.next_glide, done, ev))
+            // A teleport decides the destination's mode now, before the grow-in (T16 bug: it grew in full, then
+            // collapsed to the pill on landing). The foreground facts follow the destination monitor from here on.
+            let early = redecide_at_start(&action);
+            if early {
+                let m = e.monitors[to_mon].bounds;
+                crate::windows::set_dock_monitor(Some(win_rect(&m)));
+            }
+            Some((e.next_glide, done, ev, early))
         })
         .flatten();
-        let Some((id, done, ev)) = started else { return };
+        let Some((id, done, ev, early)) = started else { return };
+        // The page must see this glide's `start` before the mode it leads to (it then snaps to that mode's sizes
+        // instead of animating at the old spot), so the re-decide runs after the emit, not in `after_engine`.
         emit(app, ev);
+        if early {
+            redecide(app);
+        }
         let app = app.clone();
         std::thread::Builder::new().name("driftbar-glide".into()).spawn(move || pace(app, id, done)).ok();
     }
@@ -1643,6 +1668,14 @@ mod tests {
             assert_eq!(content_opacity(true, 0.49), 0.0);
             assert_eq!(content_opacity(true, 0.51), 0.0);
         }
+    }
+
+    #[test]
+    fn a_teleport_decides_the_destination_mode_before_it_grows_in() {
+        assert!(redecide_at_start(&StartAction::Glide { cross: true }));
+        assert!(!redecide_at_start(&StartAction::Glide { cross: false }), "same monitor: the landing decides");
+        assert!(!redecide_at_start(&StartAction::Jump), "a jump re-decides as it lands");
+        assert!(!redecide_at_start(&StartAction::Ignore));
     }
 
     #[test]

@@ -304,6 +304,13 @@ export function teleportMix(to: Orientation, from: OrientationMix, p: number): O
   return p < 0.5 ? from : restMix(to);
 }
 
+/** How the page applies a mode change (pill / full): animated, except during a teleport, where the backend decides
+ *  the destination's mode at the start (glide.rs `redecide_at_start`) and the shape must already be the right one
+ *  when it grows in at the other monitor, so it snaps (the content is fading out then anyway). */
+export function modeChange(teleporting: boolean): "animate" | "snap" {
+  return teleporting ? "snap" : "animate";
+}
+
 /** The per-monitor dock scale (DECISIONS #37): `hidpi` on a monitor at `fromDpr` scaling or more, else 1. The page
  *  reads the dock window's devicePixelRatio, which is its monitor's scaling. */
 export function dockScaleFor(dpr: number, hidpi: number, fromDpr: number): number {

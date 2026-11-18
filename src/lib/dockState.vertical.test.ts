@@ -1,6 +1,6 @@
 // T16: the vertical layout's pure logic (option B, the split and merge crossfade).
 import { describe, expect, it } from "vitest";
-import { columnMax, dockScaleFor, edgeOf, teleportMix, layoutCapsules, lerpShapes, mixAt, restMix, verticalShapes, type Anchor } from "./dockState";
+import { columnMax, dockScaleFor, edgeOf, modeChange, teleportMix, layoutCapsules, lerpShapes, mixAt, restMix, verticalShapes, type Anchor } from "./dockState";
 
 const xf = { outEnd: 0.55, inStart: 0.1, inEnd: 0.65 }; // the tokens' values (tokens.test.ts)
 
@@ -91,5 +91,12 @@ describe("teleport and dock scale (DECISIONS #36, #37)", () => {
     expect(dockScaleFor(1.5, 0.8, 1.5)).toBe(0.8);
     expect(dockScaleFor(1.75, 0.8, 1.5)).toBe(0.8); // m1, 2880x1800 at 175%
     expect(dockScaleFor(2, 0, 1.5)).toBe(1); // a missing token never shrinks it to nothing
+  });
+});
+
+describe("a teleport into a pill (T16 bug)", () => {
+  it("snaps to the mode the backend decided at the teleport's start, so it grows straight into it", () => {
+    expect(modeChange(true)).toBe("snap");
+    expect(modeChange(false)).toBe("animate"); // hover expand / collapse at rest, unchanged
   });
 });

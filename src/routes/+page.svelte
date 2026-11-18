@@ -35,6 +35,7 @@
     layoutCapsules,
     lerpShapes,
     mixAt,
+    modeChange,
     ModeSync,
     ORIENTATION_CONTEXT,
     parseEase,
@@ -233,7 +234,10 @@
       paint(target(mode), mode === "full" ? { dock: 1, pill: 0 } : { dock: 0, pill: 1 }, true);
     };
 
-    const ctrl = new DockController("full", parseMs(tok("--t-collapse-delay")), animateTo);
+    // During a teleport the backend decides the destination's mode at the start; snap to it, so the shape grows in at
+    // the other monitor already in that mode (T16 bug: it grew in full, then collapsed to the pill).
+    let teleporting = false;
+    const ctrl = new DockController("full", parseMs(tok("--t-collapse-delay")), (mode) => (modeChange(teleporting) === "snap" ? snapTo(mode) : animateTo(mode)));
     for (const el of [surface, islandEl]) {
       el.addEventListener("pointerenter", () => ctrl.enter());
       el.addEventListener("pointerleave", () => ctrl.leave());
@@ -273,6 +277,7 @@
       orientation = ev.orientation;
       edge = edgeOf(ev.spot);
       gliding = false;
+      teleporting = false;
       contentFade = 1;
       mix = mixFrom = restMix(ev.orientation);
       mixTo = ev.orientation;
@@ -289,6 +294,7 @@
         settle(ev);
       } else if (ev.phase === "start") {
         gliding = true;
+        teleporting = ev.cross;
         box = { w: ev.boxWidth, h: ev.boxHeight };
         pin = ev.pin;
         edge = edgeOf(ev.spot);
