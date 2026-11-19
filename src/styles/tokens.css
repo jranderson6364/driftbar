@@ -103,6 +103,7 @@
   --xfade-in-end: 0.65;
   --t-fade-reduced: 120ms; /* reduced motion: the shape snaps and only the contents crossfade */
   --t-collapse-delay: 300ms; /* DECISIONS #29 */
+  --t-drop-hold: 1000ms; /* after a dock drag ends, it stays expanded this long before collapsing (Jason) */
   --t-hover: 120ms;
   --hover-scale: 1.08;
   /* The glide between spots (SPEC-M2 #6, DECISIONS #34: ≤ 400 ms). Must equal glide.rs GLIDE_MS (the backend can't

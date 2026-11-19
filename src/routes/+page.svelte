@@ -239,12 +239,13 @@
     // During a teleport the backend decides the destination's mode at the start; snap to it, so the shape grows in at
     // the other monitor already in that mode (T16 bug: it grew in full, then collapsed to the pill).
     let teleporting = false;
+    const dropHoldMs = parseMs(tok("--t-drop-hold"));
     const ctrl = new DockController("full", parseMs(tok("--t-collapse-delay")), (mode) => (modeChange(teleporting) === "snap" ? snapTo(mode) : animateTo(mode)));
     for (const el of [surface, islandEl]) {
       el.addEventListener("pointerenter", () => ctrl.enter());
       // T18: during a drag the dock stays expanded while the pointer wanders off it (a held dock); the end re-checks.
       el.addEventListener("pointerleave", () => {
-        if (!dragging) ctrl.leave();
+        if (!dragging) ctrl.leave(holdUntil - performance.now());
       });
     }
     // The right-click menu is modal and swallows pointerleave; when it closes with the pointer elsewhere,
@@ -416,7 +417,10 @@
       clearTimeout(dragStuck);
       dragging = false;
       quietUntil = performance.now() + DRAG_QUIET_MS;
-      if (!surface.matches(":hover") && !islandEl.matches(":hover")) ctrl.leave();
+      // After a drop the dock stays expanded a moment (--t-drop-hold) before it shrinks back, even if the drop glide
+      // carries it away from the pointer.
+      holdUntil = performance.now() + dropHoldMs;
+      if (!surface.matches(":hover") && !islandEl.matches(":hover")) ctrl.leave(dropHoldMs);
     }).then((u) => (disposed ? u() : (unlistenDrag = u)));
 
     let unlisten: (() => void) | undefined;
@@ -500,6 +504,7 @@
   let dragging = false;
   let dragStuck: ReturnType<typeof setTimeout> | undefined;
   let quietUntil = 0;
+  let holdUntil = 0;
   const dragQuiet = () => dragging || performance.now() < quietUntil;
 
   async function onContextMenu(e: MouseEvent) {

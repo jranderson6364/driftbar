@@ -52,13 +52,14 @@ export class DockController {
     this.update();
   }
 
-  leave(): void {
+  /** `delayMs` overrides the collapse delay, but never shortens it (after a drop the dock holds longer). */
+  leave(delayMs?: number): void {
     this.cancel();
     this.timer = this.timers.set(() => {
       this.timer = null;
       this.hovered = false;
       this.update();
-    }, this.collapseDelayMs);
+    }, Math.max(this.collapseDelayMs, delayMs ?? 0));
   }
 
   private cancel(): void {

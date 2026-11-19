@@ -35,6 +35,22 @@ describe("DockController", () => {
     expect(changes).toEqual(["full", "pill"]);
   });
 
+  it("a longer hold (after a drop) delays the collapse, and a shorter one never cuts the normal delay", () => {
+    const { c } = make();
+    c.enter();
+    c.leave(1000);
+    vi.advanceTimersByTime(999);
+    expect(c.current).toBe("full");
+    vi.advanceTimersByTime(1);
+    expect(c.current).toBe("pill");
+    c.enter();
+    c.leave(-50);
+    vi.advanceTimersByTime(599);
+    expect(c.current).toBe("full");
+    vi.advanceTimersByTime(1);
+    expect(c.current).toBe("pill");
+  });
+
   it("re-entering during the delay cancels the collapse", () => {
     const { c, changes } = make();
     c.enter();
