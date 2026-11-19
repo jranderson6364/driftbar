@@ -45,6 +45,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | Lead fixes after wave 2 | Lead + `t16-vertical` | main 336a9cc (search beside the expanded dock), f579ab8 (teleport decides the mode first) | | **merged, verified by Jason** | Both bugs from Jason's first run fixed and checked live |
 | T17 Drag and menu (M2 wave 3) | `t17-drag` (done) | squash of claude/feat-t17-13b695 (cf33906) as 1dd3c15 | tasks/T17-drag-menu.md | **merged** 2026-11-18 | 112 + 256 tests. Drag overlay lives only during a drag. Jason tried it: drag and Auto placement work; outlines to be replaced by T18 |
 | T18 Magnetic drag (M2 follow-up) | `t18-magnetic-drag` (done) | squash of claude/feat-t18-dba34c (521a277) as 02f9748 | tasks/T18-magnetic-drag.md | **merged** 2026-11-18 | 112 + 263 tests. Overlay removed. **Drag feel approved by Jason** (plus a 1 s hold before the shrink after a drop, fd9389d). Gaps in handoff |
+| T19 Harden M2 (phase H) | starting | own worktree | tasks/T19-harden-m2.md | **in progress** | Fresh review 2026-11-19: no blockers; one cheap drag-loop hardening plus six known gaps |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
