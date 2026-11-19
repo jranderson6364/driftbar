@@ -48,6 +48,7 @@
   /* DECISIONS #37: a little denser everywhere (was 8px 12px, gaps 14 and 8); the 40 px hit areas are unchanged. */
   --dock-pad: 8px 10px;
   --dock-offset: 12px;
+  --dock-drag-threshold: 6px; /* T17: a press on the background or clock moving this far drags the dock */
   --group-gap: 12px;
   --icon: 32px;
   --icon-hit: 40px;

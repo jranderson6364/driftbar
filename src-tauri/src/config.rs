@@ -219,7 +219,6 @@ pub fn placement() -> PlacementConfig {
 }
 
 /// Sets (or with None removes) one monitor's entry, keeping the others, in one locked read-modify-write.
-#[allow(dead_code)] // T17 (drag-to-place, Auto placement menu) calls it
 pub fn set_monitor_placement(monitor: &str, entry: Option<MonitorPlacement>) -> io::Result<()> {
     set_monitor_placement_at(&config_path(), monitor, entry)
 }

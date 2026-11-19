@@ -29,6 +29,7 @@ mod backdrop;
 mod capture;
 mod config;
 mod dock_state;
+mod drag;
 mod glide;
 mod hotkey;
 mod media;
@@ -108,6 +109,10 @@ impl DockMode {
 
 const MENU_QUIT_RESTORE: &str = "quit-restore";
 const MENU_AUTOSTART: &str = "autostart-toggle";
+const MENU_AUTO_PLACEMENT: &str = "auto-placement";
+
+/// The dock's monitor and spot when the menu opened (T17): the menu event arrives later, after the dock may have moved.
+static MENU_PLACEMENT: Mutex<Option<(String, dock_state::Spot)>> = Mutex::new(None);
 
 #[tauri::command]
 fn app_info() -> AppInfo {
@@ -202,7 +207,10 @@ fn layout_dock(app: AppHandle, height: f64, offset: f64, margin: f64) -> Result<
     }
     let dock = dock_window(&app)?;
     let hwnd = dock.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    glide::layout_window(&app, hwnd, height, offset, margin)
+    let ev = glide::layout_window(&app, hwnd, height, offset, margin)?;
+    // T17: the dock starts at bottom middle; a Fixed spot on that monitor is restored by one evaluation.
+    placement::reevaluate("startup");
+    Ok(ev)
 }
 
 /// The page's capsule sizes for an orientation (logical px): `{ main: { w, h }, island?: { w, h }, gap? }`. At rest the
@@ -284,14 +292,46 @@ fn window_ready(label: String) {
     taskbar::log(&format!("window ready: {label}"));
 }
 
+/// T17: the page saw a press on the dock's background or clock move past the threshold: start dragging the dock to a
+/// spot (`drag.rs`). The end comes back as the `dock-drag` event.
+#[tauri::command]
+fn dock_drag_start(app: AppHandle) {
+    #[cfg(windows)]
+    drag::start(&app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 #[tauri::command]
 fn show_dock_menu(app: AppHandle) -> Result<(), String> {
     let dock = dock_window(&app)?;
+    #[cfg(windows)]
+    if drag::dragging() {
+        return Ok(()); // a right-click cancels a drag; it never opens the menu
+    }
     // T06 request: a "Start at sign-in" check item. It only changes on an explicit click (never at launch).
     let autostart_item = tauri::menu::CheckMenuItem::with_id(&app, MENU_AUTOSTART, "Start at sign-in", true, autostart::enabled(&app), None::<&str>).map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(&app, MENU_QUIT_RESTORE, "Quit and restore taskbar", true, None::<&str>).map_err(|e| e.to_string())?;
-    let menu = Menu::with_items(&app, &[&autostart_item, &quit]).map_err(|e| e.to_string())?;
+    // T17: Auto placement for the dock's current monitor; when unchecked it says where the dock is fixed.
+    let here = glide::snapshot().map(|ev| (ev.monitor, ev.spot));
+    *MENU_PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = here.clone();
+    let fixed = here.as_ref().and_then(|(m, _)| placement::fixed_spot(&config::placement(), m));
+    let auto_item = tauri::menu::CheckMenuItem::with_id(&app, MENU_AUTO_PLACEMENT, drag::menu_label(fixed), here.is_some(), fixed.is_none(), None::<&str>).map_err(|e| e.to_string())?;
+    let menu = Menu::with_items(&app, &[&auto_item, &autostart_item, &quit]).map_err(|e| e.to_string())?;
     dock.popup_menu(&menu).map_err(|e| e.to_string())
+}
+
+/// The Auto placement item was clicked: flip that monitor between auto and fixed-where-it-is.
+fn on_auto_placement_click() {
+    let Some((monitor, spot)) = MENU_PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    let auto_now = placement::fixed_spot(&config::placement(), &monitor).is_some();
+    match config::set_monitor_placement(&monitor, Some(drag::menu_entry(auto_now, spot))) {
+        Ok(()) => taskbar::log(&format!("menu: auto placement on {monitor} -> {}", if auto_now { "auto".to_string() } else { format!("fixed at {}", spot.name()) })),
+        Err(e) => taskbar::log(&format!("ERROR menu: auto placement on {monitor}: {e}")),
+    }
+    if auto_now {
+        placement::reevaluate("auto placement on");
+    }
 }
 
 fn dock_window(app: &AppHandle) -> Result<WebviewWindow, String> {
@@ -433,7 +473,7 @@ fn route(command: &str) -> Option<usize> {
 
 fn invoke_handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
     let modules = module_handlers();
-    let core: Handler = Box::new(tauri::generate_handler![app_info, get_dock_mode, layout_dock, set_dock_shapes, dock_place, get_dock_layout, dock_ready, dock_startup, dock_hide, window_ready, show_dock_menu, get_glass]);
+    let core: Handler = Box::new(tauri::generate_handler![app_info, get_dock_mode, layout_dock, set_dock_shapes, dock_place, get_dock_layout, dock_ready, dock_startup, dock_hide, window_ready, show_dock_menu, get_glass, dock_drag_start]);
     move |invoke: Invoke<Wry>| match route(invoke.message.command()) {
         Some(i) => modules[i](invoke),
         None => core(invoke),
@@ -699,6 +739,8 @@ pub fn run() {
                     Ok(()) => taskbar::log(&format!("menu: start at sign-in -> {on}")),
                     Err(e) => taskbar::log(&format!("ERROR menu: start at sign-in -> {on}: {e}")),
                 }
+            } else if event.id() == MENU_AUTO_PLACEMENT {
+                on_auto_placement_click();
             } else if event.id() == MENU_QUIT_RESTORE {
                 taskbar::log("menu: quit and restore taskbar");
                 runlog::quit_restore();
@@ -882,7 +924,7 @@ mod tests {
                 assert!(i == j || !b.starts_with(a), "{a} is a prefix of {b}");
             }
         }
-        for core in ["app_info", "get_dock_mode", "layout_dock", "set_dock_shapes", "dock_place", "get_dock_layout", "dock_ready", "dock_startup", "dock_hide", "window_ready", "show_dock_menu", "get_glass"] {
+        for core in ["app_info", "get_dock_mode", "layout_dock", "set_dock_shapes", "dock_place", "get_dock_layout", "dock_ready", "dock_startup", "dock_hide", "window_ready", "show_dock_menu", "get_glass", "dock_drag_start"] {
             assert_eq!(route(core), None, "core command {core} would be routed to a module");
         }
         assert_eq!(route("apps_list"), Some(0));

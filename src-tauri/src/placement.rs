@@ -196,14 +196,15 @@ pub fn fixed_spot(config: &PlacementConfig, monitor: &str) -> Option<Spot> {
 /// Where the dock should go on `m`, given the combined `scores`.
 /// - `current`: the dock's spot when it is on `m` already (hysteresis applies), None when it is arriving (a follow:
 ///   it simply takes the best spot).
-/// - `fixed`: `m`'s Fixed spot. On the dock's monitor that means never move; on a follow, go there.
+/// - `fixed`: `m`'s Fixed spot. The dock goes there (on a follow, or back after a restart, T17) and then never moves on
+///   that monitor.
 /// - Side spots are skipped where option B's pair doesn't fit (`glide::pair_fits`).
 pub fn choose(m: &Monitor, scores: &[f32; 8], current: Option<Spot>, fixed: Option<Spot>, p: &Params) -> Choice {
     let stay = |why: String| Choice { target: None, why };
     if let Some(f) = fixed {
         return match current {
-            Some(_) => stay("fixed on this monitor".into()),
-            None => Choice { target: Some(f), why: "fixed spot on this monitor".into() },
+            Some(c) if c == f => stay("fixed on this monitor".into()),
+            _ => Choice { target: Some(f), why: "fixed spot on this monitor".into() },
         };
     }
     let pair_fits = crate::glide::pair_fits(m);
@@ -375,9 +376,17 @@ pub fn fmt_scores(s: &[f32; 8]) -> String {
 static DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// T17 sets this while the user drags the dock: no automatic move meanwhile.
-#[allow(dead_code)] // T17 calls it
 pub fn set_drag(on: bool) {
     DRAG.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// T17: evaluate the dock's monitor once now (after the debounce), as a window event would. Used when the menu turns
+/// Auto placement back on, so the dock doesn't wait for the next window change. No-op before `init`.
+pub fn reevaluate(trigger: &'static str) {
+    #[cfg(windows)]
+    win::send(win::Msg::Window(trigger));
+    #[cfg(not(windows))]
+    let _ = trigger;
 }
 
 fn dragging() -> bool {
@@ -430,7 +439,7 @@ mod win {
         WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
 
-    enum Msg {
+    pub(super) enum Msg {
         Window(&'static str),
         Away,
         Back,
@@ -450,7 +459,7 @@ mod win {
     /// The widest horizontal dock seen at rest (logical px), for the spot areas.
     static DOCK_W: Mutex<f64> = Mutex::new(DOCK_SIZE.0);
 
-    fn send(m: Msg) {
+    pub(super) fn send(m: Msg) {
         if let Some(tx) = TX.get() {
             let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(m);
         }
@@ -751,7 +760,15 @@ mod win {
                 return;
             }
             if let Some(f) = fixed_spot(&crate::config::placement(), &m.id) {
-                log(&format!("{head} | stay: fixed on this monitor at {} (no capture)", f.name()));
+                // T17: Fixed never captures. The dock stays, or goes back to the spot (it starts at bottom middle).
+                match choose(&m, &[0.0; 8], Some(cur.spot), Some(f), &self.p).target {
+                    Some(spot) => {
+                        log(&format!("{head} | MOVE to {}: fixed on this monitor (no capture)", spot.name()));
+                        self.place(&m, spot);
+                        self.sched.moved(Instant::now());
+                    }
+                    None => log(&format!("{head} | stay: fixed on this monitor at {} (no capture)", f.name())),
+                }
                 return;
             }
             let horizontal = horizontal_size();
@@ -1068,7 +1085,9 @@ mod tests {
         assert_eq!(fixed_spot(&config, "m0"), None);
         assert_eq!(fixed_spot(&config, "unknown"), None);
         let busy_here = with(0.9, &[(Spot::BottomRight, 0.0)]);
-        assert_eq!(choose(&m1(), &busy_here, Some(Spot::BottomMiddle), Some(Spot::TopLeft), &P).target, None);
+        assert_eq!(choose(&m1(), &busy_here, Some(Spot::TopLeft), Some(Spot::TopLeft), &P).target, None, "at the fixed spot: never moves");
+        // T17: elsewhere on that monitor (it starts at bottom middle after a restart): back to the fixed spot.
+        assert_eq!(choose(&m1(), &busy_here, Some(Spot::BottomMiddle), Some(Spot::TopLeft), &P).target, Some(Spot::TopLeft));
         assert_eq!(choose(&m1(), &busy_here, None, Some(Spot::TopLeft), &P).target, Some(Spot::TopLeft));
     }
 

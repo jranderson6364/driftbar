@@ -24,6 +24,8 @@
   import SearchButton from "$lib/dock/SearchButton.svelte";
   import Oriented from "$lib/dock/Oriented.svelte";
   import { installDevMock } from "$lib/dock/devMock";
+  import { isDragHandle, pastThreshold, pathOf } from "$lib/dock/dragHandle";
+  import { dockDragStart, onDockDrag } from "$lib/ipc/drag";
   import { msUntilNextMinute } from "$lib/clock";
   import {
     contentAt,
@@ -294,7 +296,9 @@
         settle(ev);
       } else if (ev.phase === "start") {
         gliding = true;
-        teleporting = ev.cross;
+        // A teleport, or any move with reduced motion (the backend fades instead of gliding, T17): the contents swap
+        // at the jump and mode changes snap.
+        teleporting = ev.cross || reducedMotion.matches;
         box = { w: ev.boxWidth, h: ev.boxHeight };
         pin = ev.pin;
         edge = edgeOf(ev.spot);
@@ -311,7 +315,7 @@
         pin = ev.pin;
         drawRects(ev.shapes);
         // A teleport (DECISIONS #36) swaps the contents at the jump; a glide crossfades them on its progress.
-        const next = ev.cross ? teleportMix(mixTo, mixFrom, ev.progress) : mixAt(mixTo, mixFrom, ev.progress, xf);
+        const next = teleporting ? teleportMix(mixTo, mixFrom, ev.progress) : mixAt(mixTo, mixFrom, ev.progress, xf);
         // After a teleport's jump the window is on the other monitor: re-report the sizes at its dock scale. The
         // backend uses them from the next frame, while the shape is still growing out of nothing.
         if (ev.cross && ev.progress >= 0.5 && rescale()) {
@@ -364,6 +368,51 @@
         ctrl.setBackend(m);
       }
     };
+
+    // T17: drag the dock to a spot. A left press on the background or the clock (never an icon: icons drag to reorder
+    // pins) that moves past the threshold starts it; the backend does the rest and reports the end (`dock-drag`).
+    const dragThreshold = tokPx("--dock-drag-threshold", 6);
+    let press: { x: number; y: number; id: number } | null = null;
+    const pressOn = (root: HTMLElement) => (e: PointerEvent) => {
+      if (e.button !== 0 || dragging || !isDragHandle(pathOf(e.target, root))) return;
+      press = { x: e.screenX, y: e.screenY, id: e.pointerId };
+    };
+    const onPressSurface = pressOn(surface);
+    const onPressIsland = pressOn(islandEl);
+    const onPointerMove = (e: PointerEvent) => {
+      if (!press || e.pointerId !== press.id) return;
+      if ((e.buttons & 1) === 0) {
+        press = null;
+        return;
+      }
+      if (!pastThreshold(e.screenX - press.x, e.screenY - press.y, dragThreshold)) return;
+      press = null;
+      dragging = true;
+      // Insurance: never stay "dragging" (it swallows every click) if the end event is lost. The backend caps a drag
+      // at 60 s.
+      clearTimeout(dragStuck);
+      dragStuck = setTimeout(() => (dragging = false), DRAG_STUCK_MS);
+      dockDragStart().catch(() => (dragging = false));
+    };
+    const onPointerUp = () => (press = null);
+    // A drop over the clock must not open the calendar: swallow clicks during a drag and just after it.
+    const swallowClick = (e: MouseEvent) => {
+      if (dragQuiet()) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    };
+    surface.addEventListener("pointerdown", onPressSurface);
+    islandEl.addEventListener("pointerdown", onPressIsland);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("click", swallowClick, true);
+    let unlistenDrag: (() => void) | undefined;
+    void onDockDrag(() => {
+      clearTimeout(dragStuck);
+      dragging = false;
+      quietUntil = performance.now() + DRAG_QUIET_MS;
+    }).then((u) => (disposed ? u() : (unlistenDrag = u)));
 
     let unlisten: (() => void) | undefined;
     let unlistenPlace: (() => void) | undefined;
@@ -424,6 +473,13 @@
       disposed = true;
       unlisten?.();
       unlistenPlace?.();
+      unlistenDrag?.();
+      surface.removeEventListener("pointerdown", onPressSurface);
+      islandEl.removeEventListener("pointerdown", onPressIsland);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("click", swallowClick, true);
+      clearTimeout(dragStuck);
       resizes.disconnect();
       clearTimeout(clockTimer);
       cancelAnimationFrame(frame);
@@ -432,8 +488,18 @@
 
   let afterMenu = () => {};
 
+  // T17: a dock drag is running (between dockDragStart and the `dock-drag` end), and a short quiet time after it in
+  // which the right-click that cancelled it, or the click that dropped it, does nothing else.
+  const DRAG_QUIET_MS = 300;
+  const DRAG_STUCK_MS = 65_000;
+  let dragging = false;
+  let dragStuck: ReturnType<typeof setTimeout> | undefined;
+  let quietUntil = 0;
+  const dragQuiet = () => dragging || performance.now() < quietUntil;
+
   async function onContextMenu(e: MouseEvent) {
     e.preventDefault();
+    if (dragQuiet()) return;
     await showDockMenu(); // resolves when the popup menu closes
     afterMenu();
   }

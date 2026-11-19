@@ -484,10 +484,11 @@ pub fn teleport_frame(from: &Frame, to: &Frame, p: f64, animate: bool) -> Frame 
     }
 }
 
-/// The page's content opacity during a glide at linear progress `p` (teleports only; 1 otherwise).
-pub fn content_opacity(cross: bool, p: f64) -> f64 {
+/// The page's content opacity during a move at linear progress `p`: faded around the jump when the move `jumps`
+/// (a teleport or a reduced-motion fade, [`Motion::jumps`]); 1 for a glide.
+pub fn content_opacity(jumps: bool, p: f64) -> f64 {
     let (a, b) = TELEPORT_FADE;
-    if !cross || p >= 1.0 {
+    if !jumps || p >= 1.0 {
         1.0
     } else if p < a {
         1.0 - p / a
@@ -576,6 +577,34 @@ pub fn start_action(to: &Placement, at_rest: &Placement, heading: Option<&Placem
         return StartAction::Jump;
     }
     StartAction::Glide { cross: window_monitor != Some(to_monitor) || (window_scale - to_scale).abs() > 1e-9 }
+}
+
+/// How a move animates (T17, SPEC-M2 #6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Motion {
+    /// Same monitor, animation effects on: the window and shape glide (and morph) together.
+    Glide,
+    /// Another monitor, animation effects on: shrink to nothing, jump, grow out of nothing (DECISIONS #36).
+    Teleport,
+    /// Animation effects off (reduced motion), either kind of move: the content fades out, the window jumps once at
+    /// half-way at full size, the content fades back in. Opacity only, no shape morph.
+    Fade,
+}
+
+/// The pure motion plan for a move: `cross` from [`StartAction::Glide`], `animate` Windows' animation effects.
+pub fn motion(cross: bool, animate: bool) -> Motion {
+    match (cross, animate) {
+        (_, false) => Motion::Fade,
+        (true, true) => Motion::Teleport,
+        (false, true) => Motion::Glide,
+    }
+}
+
+impl Motion {
+    /// The window jumps once at half-way (teleport or fade) instead of travelling.
+    pub fn jumps(self) -> bool {
+        self != Motion::Glide
+    }
 }
 
 /// Whether a move decides the destination's mode (pill / full / hidden) at its start rather than on landing: a teleport
@@ -700,6 +729,9 @@ mod win {
         cross: bool,
         /// Windows animation effects on (read at the start): a teleport scales the shape; off, it only fades.
         animate: bool,
+        /// Teleport or reduced-motion fade ([`Motion::jumps`]): the window jumps once at half-way and the content
+        /// fades around the jump; never a union box.
+        jumps: bool,
         /// Orientation (or box) change: the window is the union box during the glide, resized at the start and on
         /// landing along the edges the capsules aren't anchored to.
         morph: bool,
@@ -1121,8 +1153,11 @@ mod win {
             let scale = e.scale();
             let dest_box = orientation_box(e.box_l, to.orientation, e.dock_h);
             let same_size = |w: &Rect, b: (f64, f64)| (w.w / scale - b.0).abs() < 1.0 && (w.h / scale - b.1).abs() < 1.0;
-            // A teleport jumps straight into the destination's rest window at half-way: no union box.
-            let morph = !cross && !same_size(&from.window, dest_box);
+            // A teleport or a reduced-motion fade jumps straight into the destination's rest window at half-way: no
+            // union box.
+            let animate = animations_on();
+            let jumps = motion(cross, animate).jumps();
+            let morph = !jumps && !same_size(&from.window, dest_box);
             let mut from = from;
             if morph && !same_size(&from.window, e.box_l) {
                 let (uw, uh) = box_px(e.box_l, scale);
@@ -1135,14 +1170,15 @@ mod win {
             e.next_glide += 1;
             let done = Arc::new(AtomicBool::new(false));
             let label = format!("m{} {} -> m{} {}", from_mon.map_or("?".into(), |i| i.to_string()), e.placement.spot.name(), to_mon, to.spot.name());
-            let ms = if cross { TELEPORT_MS } else { GLIDE_MS };
+            let ms = if jumps { TELEPORT_MS } else { GLIDE_MS };
             let (_, to_anchor, _) = e.rest(&to);
             e.glide = Some(Glide {
                 id: e.next_glide,
                 to: to.clone(),
                 from,
                 cross,
-                animate: animations_on(),
+                animate,
+                jumps,
                 morph,
                 box_l: glide_box,
                 ms,
@@ -1233,10 +1269,10 @@ mod win {
                 let to = g.to.clone();
                 e.apply_dpi_safe(move |e, _| e.rest(&to).0)
             } else {
-                let (from, to, cross, animate, morph, box_l) = (g.from, g.to.clone(), g.cross, g.animate, g.morph, g.box_l);
+                let (from, to, jumps, animate, morph, box_l) = (g.from, g.to.clone(), g.jumps, g.animate, g.morph, g.box_l);
                 e.apply_dpi_safe(move |e, _| {
                     let (rest, anchor, to_scale) = e.rest(&to);
-                    if cross {
+                    if jumps {
                         return teleport_frame(&from, &rest, p, animate);
                     }
                     // A morph glides between union boxes: the destination's rest box grown the same way it will
@@ -1267,10 +1303,11 @@ mod win {
             if p < 1.0 {
                 let scale = e.scale();
                 let now_shape = f.shape.scaled(1.0 / scale);
-                let changed = e.told != Some(now_shape) || g.cross || g.morph;
+                // A fade keeps the shape on each half, so it must still send `move` for the content opacity.
+                let changed = e.told != Some(now_shape) || g.jumps || g.morph;
                 let ev = changed.then(|| {
                     let (to, anchor) = (g.to.clone(), e.anchor);
-                    e.event("move", p, g.ms, g.cross, content_opacity(g.cross, p), anchor, &to)
+                    e.event("move", p, g.ms, g.cross, content_opacity(g.jumps, p), anchor, &to)
                 });
                 e.glide = Some(g);
                 return Some((ev, None));
@@ -1676,6 +1713,36 @@ mod tests {
         assert!(!redecide_at_start(&StartAction::Glide { cross: false }), "same monitor: the landing decides");
         assert!(!redecide_at_start(&StartAction::Jump), "a jump re-decides as it lands");
         assert!(!redecide_at_start(&StartAction::Ignore));
+    }
+
+    #[test]
+    fn the_motion_plan_fades_whenever_animation_effects_are_off() {
+        assert_eq!(motion(false, true), Motion::Glide);
+        assert_eq!(motion(true, true), Motion::Teleport);
+        assert_eq!(motion(false, false), Motion::Fade, "reduced motion: a same-monitor move fades, it doesn't glide");
+        assert_eq!(motion(true, false), Motion::Fade);
+        assert!(!Motion::Glide.jumps());
+        assert!(Motion::Teleport.jumps() && Motion::Fade.jumps());
+    }
+
+    #[test]
+    fn reduced_motion_on_one_monitor_fades_out_jumps_once_and_fades_in() {
+        // Same monitor, horizontal -> vertical: with no animation effects the shape never morphs or travels. The start
+        // frame holds until half-way, then the rest frame at the new spot; the content is hidden around the jump.
+        let box_l = box_logical(&[m0(), m1()], OFF);
+        let from = rest_frame(&m0(), Spot::BottomMiddle, OFF, box_l, DOCK_H, &dock(1000.0)).0;
+        let to = rest_frame(&m0(), Spot::LeftMiddle, OFF, box_l, DOCK_H, &Shapes::pair()).0;
+        for p in [0.0, 0.2, 0.49] {
+            assert_eq!(teleport_frame(&from, &to, p, false), from, "p={p}: still where it was, full size");
+        }
+        for p in [0.5, 0.8, 1.0] {
+            assert_eq!(teleport_frame(&from, &to, p, false), to, "p={p}: at the new spot, full size");
+        }
+        let jumps = motion(false, false).jumps();
+        assert_eq!(content_opacity(jumps, 0.5), 0.0, "hidden at the jump");
+        assert!(content_opacity(jumps, 0.1) < 1.0 && content_opacity(jumps, 0.9) < 1.0, "fading out, then in");
+        assert_eq!(content_opacity(jumps, 1.0), 1.0);
+        assert_eq!(content_opacity(motion(false, true).jumps(), 0.5), 1.0, "a normal glide never fades");
     }
 
     #[test]
