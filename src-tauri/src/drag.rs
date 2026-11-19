@@ -1,38 +1,46 @@
-//! Drag the dock to a spot, and it stays (SPEC-M2 #7). T17.
+//! Drag the dock, and it snaps like a magnet (SPEC-M2 #7 amended, DECISIONS #39). T17's drag, reworked by T18.
 //!
 //! # Who does what
 //! - **The page** only decides that a drag starts: a left press on the dock's empty background or the clock (not an
 //!   icon, which drags to reorder pins) that moves past a small threshold (`src/lib/dock/dragHandle.ts`). Then it calls
 //!   `dock_drag_start` and waits for the `dock-drag` event (`{ phase: "end", dropped }`).
-//! - **This module** owns the rest, so the drag works even though the dock never takes focus (no keydown reaches the
-//!   page) and the pointer soon leaves the dock window:
-//!   - [`crate::placement::set_drag`]`(true)`: no automatic move meanwhile;
-//!   - one thread that lives only for the drag. It polls the cursor and the buttons (`GetCursorPos`,
-//!     `GetAsyncKeyState`, about 60 Hz) and owns the overlay window;
-//!   - Esc or the right button cancels; releasing the left button drops.
-//!   - On a drop, it saves `{ mode: "fixed", spot }` for the drop's monitor, snaps with [`crate::dock_state::place`]
-//!     (glide or teleport as usual), then clears the drag flag.
+//! - **The drag thread** (this module, `win`) lives only for the drag. It polls the cursor and the buttons
+//!   (`GetCursorPos`, `GetAsyncKeyState`) once per composition frame (`DwmFlush`, like the glide's pacing), and posts
+//!   at most one frame at a time to the main thread, only while the pointer moves or the dock is animating.
+//! - **The main thread** runs the magnet ([`decide`], pure) against the glide engine's facts and moves the window only
+//!   through the glide engine (`glide::drag_*`): the follow frames, the catch-up, and the snaps (ordinary glides and
+//!   teleports, or instant jumps with reduced motion).
 //!
-//! # The overlay (the cheapest thing that draws outside the dock's clipped window)
-//! One plain Win32 popup, no webview. It is created when the drag starts and destroyed when it ends, so nothing
-//! exists at rest. Its styles are `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
-//! WS_EX_TOPMOST`: click-through, never focused, not in Alt+Tab, and skipped by the dock's own window lists, which
-//! ignore our own process.
-//! - It covers the drag's current monitor.
-//! - Its window **region** is the eight spots' outlines: rings 2 px wide at the monitor's scale, with option B's pair on
-//!   the side spots. The nearest spot is a filled capsule.
-//! - It is painted with two GDI brushes (`FillRect` for the outlines, `FillRgn` for the nearest spot), with
-//!   `LWA_ALPHA` for softness.
-//! - It costs no bitmap in our process: DWM keeps the window's surface. Our cost is a window, two brushes and one
-//!   region. An estimate, NOT measured.
-//! - Colors are constants here because the backend can't read `tokens.css`. They mirror the dock's rim and accent
-//!   (STYLE).
+//! # The magnet (pure, tested)
+//! - The drag starts **held** at the dock's spot.
+//! - **Held:** the dock rests at its spot while the pointer wanders. Once the move into it has settled and the pointer
+//!   pulls the dock further than [`RELEASE`] from it, it lets go and catches up with the pointer (a short ease,
+//!   `glide::CATCH_MS`), then follows it.
+//! - **Free:** the dock follows the pointer, keeping the grab point under it, clamped inside the pointer's monitor. When
+//!   it comes within [`SNAP`] of a spot it glides into that spot and is held there.
+//! - **"Comes within"** is measured on a *virtual dock* for each spot: that spot's own shape (a horizontal capsule, or
+//!   option B's pair on the sides) placed under the pointer with the same grab fraction and clamped inside the
+//!   monitor, centre to centre with the spot's rest shape ([`pull`]). Comparing the real dock's centre instead would
+//!   never let a wide horizontal dock reach a side spot (its clamped centre stays half its width from the edge), nor a
+//!   tall vertical pair reach a bottom or top spot.
+//! - **Other monitor:** when the pointer crosses to another monitor the dock teleports to that monitor's nearest spot
+//!   (the shrink-and-grow), held there; no window is dragged across a DPI change.
+//! - **Drop:** held, it stays and that spot is saved as Fixed for its monitor; free, it glides to the nearest allowed
+//!   spot (same metric) and that is saved. **Esc or the right button:** it goes back to where the drag began; nothing
+//!   is saved. With reduced motion every snap, the catch-up and the drop are instant ([`plan`]); following stays live.
+//! - The drag ends through a guard on every path (a panic included): it settles any follow left in the engine, clears
+//!   `placement::set_drag`, and sends `dock-drag` end.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::config::{MonitorPlacement, PlacementMode};
-use crate::dock_state::{Orientation, SPOTS, Spot};
-use crate::glide::Rect;
+use crate::dock_state::{Orientation, Placement, SPOTS, Spot};
+use crate::glide::{Point, Rect};
 use crate::windows::Monitor;
+
+/// The snap radius (logical px): a virtual dock this close to a spot's rest position snaps into it (DECISIONS #39).
+pub const SNAP: f64 = 120.0;
+/// The release radius (logical px, larger than [`SNAP`] for hysteresis): a held dock pulled further lets go.
+pub const RELEASE: f64 = 180.0;
 
 /// The monitor under `(x, y)` (physical screen px), else the nearest one (a point in a gap between monitors).
 pub fn monitor_at(monitors: &[Monitor], x: f64, y: f64) -> Option<&Monitor> {
@@ -47,41 +55,109 @@ pub fn monitor_at(monitors: &[Monitor], x: f64, y: f64) -> Option<&Monitor> {
     })
 }
 
-/// The spots a drop can land on `m`: all eight, minus the side spots where option B's pair doesn't fit (a drop there
+/// The spots a drag can land on `m`: all eight, minus the side spots where option B's pair doesn't fit (a drop there
 /// would silently become bottom middle in `dock_state::resolve`).
 pub fn allowed_spots(m: &Monitor) -> Vec<Spot> {
     let pair = crate::glide::pair_fits(m);
     SPOTS.iter().copied().filter(|s| s.orientation() == Orientation::Horizontal || pair).collect()
 }
 
-fn bounds_of(rects: &[Rect]) -> Rect {
-    rects.iter().skip(1).fold(rects[0], |a, r| a.union(r))
+/// Where the pointer holds the dock: the press point as a fraction (0..=1 on each axis) of the capsules' bounds on
+/// the screen. A fraction, not px, so it carries over to the other orientation's shape and to another scale.
+pub fn grab_of(pointer: Point, capsules: &Rect) -> Point {
+    let f = |p: f64, lo: f64, len: f64| if len > 0.0 { ((p - lo) / len).clamp(0.0, 1.0) } else { 0.5 };
+    (f(pointer.0, capsules.x, capsules.w), f(pointer.1, capsules.y, capsules.h))
 }
 
-/// The spot on `m` whose dock (capsule bounds, `horizontal` = the horizontal dock's logical size) has its centre nearest
-/// the pointer `(x, y)` (physical screen px).
-pub fn nearest_spot(m: &Monitor, horizontal: (f64, f64), x: f64, y: f64) -> Spot {
-    let d = |s: &Spot| {
-        let b = bounds_of(&crate::placement::spot_capsules(m, *s, horizontal));
-        (b.cx() - x).powi(2) + (b.cy() - y).powi(2)
-    };
-    allowed_spots(m).into_iter().min_by(|a, b| d(a).total_cmp(&d(b))).unwrap_or(Spot::BottomMiddle)
-}
-
-/// One outline the overlay draws: a capsule (physical screen px), filled when it belongs to the nearest spot.
+/// One spot the magnet can pull to, on the pointer's monitor: the centre of its rest capsules and their bounds' size
+/// (physical px; option B's pair on the sides).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Target {
-    pub rect: Rect,
+pub struct Candidate {
     pub spot: Spot,
-    pub filled: bool,
+    pub rest: Point,
+    pub size: (f64, f64),
 }
 
-/// Everything the overlay draws on `m` with `nearest` highlighted: every allowed spot's capsules (two on the side spots).
-pub fn targets(m: &Monitor, horizontal: (f64, f64), nearest: Spot) -> Vec<Target> {
-    allowed_spots(m)
-        .into_iter()
-        .flat_map(|spot| crate::placement::spot_capsules(m, spot, horizontal).into_iter().map(move |rect| Target { rect, spot, filled: spot == nearest }))
-        .collect()
+/// The centre of a dock of `size` held at `grab` under `pointer`, kept inside `bounds` (the monitor).
+pub fn virtual_centre(pointer: Point, grab: Point, size: (f64, f64), bounds: &Rect) -> Point {
+    let r = Rect::new(pointer.0 - grab.0 * size.0, pointer.1 - grab.1 * size.1, size.0, size.1).clamped_into(bounds);
+    (r.cx(), r.cy())
+}
+
+/// How far the candidate's virtual dock is from the candidate's rest position (physical px).
+pub fn pull(c: &Candidate, pointer: Point, grab: Point, bounds: &Rect) -> f64 {
+    let (x, y) = virtual_centre(pointer, grab, c.size, bounds);
+    ((x - c.rest.0).powi(2) + (y - c.rest.1).powi(2)).sqrt()
+}
+
+/// The candidate with the smallest [`pull`], and that pull.
+pub fn nearest(cands: &[Candidate], pointer: Point, grab: Point, bounds: &Rect) -> Option<(Spot, f64)> {
+    cands.iter().map(|c| (c.spot, pull(c, pointer, grab, bounds))).min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// The magnet's state: the monitor the dock is on (or heading to), and the spot it holds (None: following).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Magnet {
+    pub monitor: String,
+    pub held: Option<Spot>,
+}
+
+/// What one frame sees: the pointer, its monitor (id, bounds, scale), whether the dock's last move has settled, and
+/// the allowed spots there.
+#[derive(Debug, Clone)]
+pub struct Facts {
+    pub pointer: Point,
+    pub grab: Point,
+    pub monitor: String,
+    pub bounds: Rect,
+    pub scale: f64,
+    pub settled: bool,
+    pub cands: Vec<Candidate>,
+}
+
+/// What the magnet does this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Free: follow the pointer.
+    Follow,
+    /// Held: stay at the spot.
+    Stay,
+    /// Held, pulled past [`RELEASE`]: let go and catch up with the pointer.
+    Release,
+    /// Free, within [`SNAP`] of this spot: glide into it (same monitor).
+    Snap(Spot),
+    /// The pointer is on another monitor: teleport to its nearest spot there.
+    Teleport(Spot),
+}
+
+/// The magnet's decision for one frame (pure).
+pub fn decide(m: &Magnet, f: &Facts) -> Step {
+    let near = || nearest(&f.cands, f.pointer, f.grab, &f.bounds);
+    if f.monitor != m.monitor {
+        return near().map_or(Step::Stay, |(s, _)| Step::Teleport(s));
+    }
+    match m.held {
+        // A move still running (the snap's glide, a teleport) finishes first: no release mid-glide.
+        Some(_) if !f.settled => Step::Stay,
+        Some(s) => match f.cands.iter().find(|c| c.spot == s) {
+            Some(c) if pull(c, f.pointer, f.grab, &f.bounds) <= RELEASE * f.scale => Step::Stay,
+            _ => Step::Release, // pulled away, or its spot is no longer allowed there
+        },
+        None => match near() {
+            Some((s, d)) if d <= SNAP * f.scale => Step::Snap(s),
+            _ => Step::Follow,
+        },
+    }
+}
+
+/// The magnet after `step` (on the pointer's monitor `f.monitor`).
+pub fn after(m: &Magnet, step: Step, f: &Facts) -> Magnet {
+    match step {
+        Step::Follow | Step::Stay => m.clone(),
+        Step::Release => Magnet { monitor: m.monitor.clone(), held: None },
+        Step::Snap(s) => Magnet { monitor: m.monitor.clone(), held: Some(s) },
+        Step::Teleport(s) => Magnet { monitor: f.monitor.clone(), held: Some(s) },
+    }
 }
 
 /// How a poll of the buttons ends the drag (`None`: it goes on). Esc or the right button cancels; the left button up
@@ -100,6 +176,47 @@ pub fn poll_end(left_down: bool, right_down: bool, esc_down: bool) -> Option<End
     } else {
         None
     }
+}
+
+/// How the drag ends: where the dock goes, and whether that spot is saved as Fixed for its monitor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finish {
+    pub to: Placement,
+    pub save: bool,
+}
+
+/// The pure end of a drag. A drop while held stays there; a free drop (or a drop on a monitor the dock hasn't
+/// teleported to yet) goes to the nearest allowed spot; both are saved. A cancel goes back `home` (where the drag
+/// began) and saves nothing. Without facts (no cursor, no monitors) it cancels.
+pub fn finish(end: End, m: &Magnet, f: Option<&Facts>, home: &Placement) -> Finish {
+    let back = Finish { to: home.clone(), save: false };
+    let Some(f) = f else { return back };
+    if end == End::Cancel {
+        return back;
+    }
+    if let (Some(s), true) = (m.held, f.monitor == m.monitor) {
+        return Finish { to: Placement::new(m.monitor.clone(), s), save: true };
+    }
+    match nearest(&f.cands, f.pointer, f.grab, &f.bounds) {
+        Some((s, _)) => Finish { to: Placement::new(f.monitor.clone(), s), save: true },
+        None => back,
+    }
+}
+
+/// How the drag animates (SPEC-M2 #6 reduced motion).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionPlan {
+    /// Following the pointer is under the user's hand: always live.
+    pub follow: bool,
+    /// Snaps, teleports, the drop and a cancel jump at once instead of gliding (no fade either).
+    pub instant: bool,
+    /// The catch-up after a release (ms); 0: the dock jumps to the pointer.
+    pub catch_ms: f64,
+}
+
+/// The pure motion plan: `animate` is Windows' animation effects.
+pub fn plan(animate: bool) -> MotionPlan {
+    MotionPlan { follow: true, instant: !animate, catch_ms: if animate { crate::glide::CATCH_MS } else { 0.0 } }
 }
 
 /// What a drop saves for its monitor.
@@ -151,42 +268,37 @@ mod win {
     use crate::config::log;
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter};
-    use win32::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
-    use win32::Win32::Graphics::Gdi::{
-        BeginPaint, CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FillRgn, HGDIOBJ, HRGN,
-        InvalidateRect, PAINTSTRUCT, RGN_DIFF, RGN_OR, SetWindowRgn,
-    };
-    use win32::Win32::System::LibraryLoader::GetModuleHandleW;
+    use win32::Win32::Foundation::POINT;
+    use win32::Win32::Graphics::Dwm::DwmFlush;
     use win32::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
-    use win32::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetSystemMetrics, LWA_ALPHA, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
-        PeekMessageW, QS_ALLINPUT, RegisterClassW, SM_SWAPBUTTON, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-        TranslateMessage, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, HWND_TOPMOST,
-    };
-    use win32::core::w;
+    use win32::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_SWAPBUTTON};
 
     static DRAGGING: AtomicBool = AtomicBool::new(false);
-    /// Outline color (the rim, soft white) and the nearest spot's fill (the accent), as GDI `0x00BBGGRR`.
-    const OUTLINE: u32 = 0x00F2_F2F2;
-    const NEAREST: u32 = 0x00FF_A04A;
-    /// The overlay's opacity (0-255).
-    const ALPHA: u8 = 150;
-    /// Outline width (logical px).
-    const RING: f64 = 2.0;
-    /// Poll interval: about 60 Hz, only while dragging.
-    const POLL: Duration = Duration::from_millis(16);
+    /// The latest cursor position the drag thread read; the main thread's frame reads it (never a stale one).
+    static POINTER: Mutex<Option<Point>> = Mutex::new(None);
     /// A drag that somehow never ends (a lost button-up) is cancelled after this.
     const MAX_DRAG: Duration = Duration::from_secs(60);
+    /// How long the drag thread waits for the main thread's end (the save) before clearing the drag flag anyway.
+    const END_WAIT: Duration = Duration::from_secs(2);
 
     pub fn dragging() -> bool {
         DRAGGING.load(Ordering::SeqCst)
     }
 
+    /// The drag as the main thread sees it.
+    struct Session {
+        magnet: Magnet,
+        grab: Point,
+        home: Placement,
+        plan: MotionPlan,
+    }
+
     thread_local! {
-        /// The nearest spot's capsules in window coordinates (the overlay thread only), for WM_PAINT.
-        static FILL: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
+        /// Main thread only.
+        static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
     }
 
     /// Starts a drag (the page's `dock_drag_start`). A second call while one runs is ignored.
@@ -199,31 +311,28 @@ mod win {
         let spawned = std::thread::Builder::new().name("driftbar-drag".into()).spawn(move || run(&a));
         if spawned.is_err() {
             log("drag: ERROR could not start the drag thread");
-            finish(app, false);
+            finish_flags(app, false);
         }
     }
 
     /// Clears the drag state and tells the page it ended (it swallows clicks while it thinks a drag runs).
-    fn finish(app: &AppHandle, dropped: bool) {
+    fn finish_flags(app: &AppHandle, dropped: bool) {
         crate::placement::set_drag(false);
         DRAGGING.store(false, Ordering::SeqCst);
         let _ = app.emit_to("dock", "dock-drag", DragEvent { phase: "end", dropped });
     }
 
-    /// Destroys the overlay and finishes the drag on every exit path, a panic included.
+    /// Ends the drag on every exit path, a panic included: the main thread settles anything left mid-follow (the dock
+    /// then rests at a spot, and the page leaves its moving state), then the flags clear and the page hears the end.
     struct Guard {
         app: AppHandle,
-        hwnd: Option<HWND>,
         dropped: bool,
     }
 
     impl Drop for Guard {
         fn drop(&mut self) {
-            if let Some(h) = self.hwnd.take() {
-                let _ = unsafe { DestroyWindow(h) };
-            }
-            FILL.with(|f| f.borrow_mut().clear());
-            finish(&self.app, self.dropped);
+            let _ = self.app.run_on_main_thread(abort_on_main);
+            finish_flags(&self.app, self.dropped);
         }
     }
 
@@ -231,37 +340,45 @@ mod win {
         (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
     }
 
-    fn cursor() -> Option<(f64, f64)> {
+    fn cursor() -> Option<Point> {
         let mut p = POINT::default();
         unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x as f64, p.y as f64))
     }
 
+    fn set_pointer(p: Point) {
+        *POINTER.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+    }
+
+    fn pointer() -> Option<Point> {
+        *POINTER.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn run(app: &AppHandle) {
-        let mut guard = Guard { app: app.clone(), hwnd: create_overlay(), dropped: false };
+        let mut guard = Guard { app: app.clone(), dropped: false };
         let t0 = Instant::now();
         // GetAsyncKeyState reads the physical buttons: with swapped buttons the primary one is the physical right.
         let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
         let (primary, secondary) = if swapped { (VK_RBUTTON.0, VK_LBUTTON.0) } else { (VK_LBUTTON.0, VK_RBUTTON.0) };
-        let horizontal = crate::placement::DOCK_SIZE;
-        let mut shown: Option<(String, Spot)> = None;
-        let mut last: Option<(Monitor, Spot)> = None;
+        let Some(p0) = cursor() else {
+            log("drag: no cursor at the start; cancelled");
+            return; // the guard ends it
+        };
+        set_pointer(p0);
+        let _ = app.run_on_main_thread(move || begin_on_main(p0));
         log("drag: started");
-        // Read once: the monitors don't change during a drag (a display change mid-drag is a gap the drop survives,
-        // since `dock_state::resolve` sends a gone monitor home).
-        let monitors = crate::windows::monitors();
+        let pending = Arc::new(AtomicBool::new(false));
+        let mut posted = p0;
+        let mut last = Instant::now();
         let end = loop {
-            pump();
-            let Some((x, y)) = cursor() else { break End::Cancel }; // the secure desktop: no cursor
-            if let Some(m) = monitor_at(&monitors, x, y) {
-                let spot = nearest_spot(m, horizontal, x, y);
-                if shown.as_ref() != Some(&(m.id.clone(), spot)) {
-                    if let Some(h) = guard.hwnd {
-                        draw(h, m, &targets(m, horizontal, spot));
-                    }
-                    shown = Some((m.id.clone(), spot));
-                }
-                last = Some((m.clone(), spot));
+            // One poll per composition frame (120 Hz on m0), like the glide's pacing; a sleep if DwmFlush returns early.
+            let ok = unsafe { DwmFlush() }.is_ok();
+            let dt = last.elapsed().as_secs_f64() * 1000.0;
+            if !ok || dt < 4.0 {
+                std::thread::sleep(Duration::from_micros(((16.67 - dt).max(0.0) * 1000.0) as u64));
             }
+            last = Instant::now();
+            let Some(p) = cursor() else { break End::Cancel }; // the secure desktop: no cursor
+            set_pointer(p);
             if let Some(e) = poll_end(key(primary), key(secondary), key(VK_ESCAPE.0)) {
                 break e;
             }
@@ -269,123 +386,140 @@ mod win {
                 log("drag: ERROR ran over 60 s; cancelling");
                 break End::Cancel;
             }
-            unsafe { MsgWaitForMultipleObjects(None, false, POLL.as_millis() as u32, QS_ALLINPUT) };
-        };
-        if let Some(h) = guard.hwnd.take() {
-            let _ = unsafe { DestroyWindow(h) };
-        }
-        guard.dropped = match (end, last) {
-            (End::Drop, Some((m, spot))) => {
-                // Save first, so an evaluation racing the snap already sees Fixed; then snap; the guard clears the flag.
-                match crate::config::set_monitor_placement(&m.id, Some(fixed_entry(spot))) {
-                    Ok(()) => log(&format!("drag: dropped at {} on {} ({}x{}); fixed there", spot.name(), m.id, m.bounds.w, m.bounds.h)),
-                    Err(e) => log(&format!("drag: ERROR dropped at {} on {} but saving failed: {e}", spot.name(), m.id)),
-                }
-                crate::dock_state::place(app, &m.id, spot);
-                true
-            }
-            _ => {
-                log("drag: cancelled");
-                false
-            }
-        };
-        drop(guard); // clears the drag flag and sends `dock-drag`
-    }
-
-    fn pump() {
-        let mut msg = MSG::default();
-        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-            let _ = unsafe { TranslateMessage(&msg) };
-            unsafe { DispatchMessageW(&msg) };
-        }
-    }
-
-    fn create_overlay() -> Option<HWND> {
-        unsafe {
-            let hinst = GetModuleHandleW(None).unwrap_or_default();
-            let class = w!("DriftbarDragOverlay");
-            let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
-            RegisterClassW(&wc); // fails harmlessly when already registered by an earlier drag
-            let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-            match CreateWindowExW(ex, class, w!("Driftbar drag targets"), WS_POPUP, 0, 0, 1, 1, None, None, Some(hinst.into()), None) {
-                Ok(h) => {
-                    let _ = SetLayeredWindowAttributes(h, COLORREF(0), ALPHA, LWA_ALPHA);
-                    Some(h)
-                }
-                Err(e) => {
-                    log(&format!("drag: ERROR creating the overlay: {e} (dragging without targets)"));
-                    None
-                }
-            }
-        }
-    }
-
-    /// Covers `m`, sets the region to the targets (window coordinates), and repaints.
-    fn draw(h: HWND, m: &Monitor, targets: &[Target]) {
-        let (ox, oy) = (m.bounds.x, m.bounds.y);
-        let ring = (RING * m.scale).round().max(1.0) as i32;
-        unsafe {
-            let total = CreateRectRgn(0, 0, 0, 0);
-            for t in targets {
-                let r = t.rect.offset(-ox, -oy).round();
-                let (x0, y0, x1, y1) = (r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32);
-                let d = r.w.min(r.h) as i32;
-                let outer = CreateRoundRectRgn(x0, y0, x1 + 1, y1 + 1, d, d);
-                if !t.filled {
-                    let inner = CreateRoundRectRgn(x0 + ring, y0 + ring, x1 + 1 - ring, y1 + 1 - ring, (d - 2 * ring).max(0), (d - 2 * ring).max(0));
-                    CombineRgn(Some(outer), Some(outer), Some(inner), RGN_DIFF);
-                    let _ = DeleteObject(HGDIOBJ(inner.0));
-                }
-                CombineRgn(Some(total), Some(total), Some(outer), RGN_OR);
-                let _ = DeleteObject(HGDIOBJ(outer.0));
-            }
-            FILL.with(|f| *f.borrow_mut() = targets.iter().filter(|t| t.filled).map(|t| t.rect.offset(-ox, -oy).round()).collect());
-            let _ = SetWindowPos(h, Some(HWND_TOPMOST), ox as i32, oy as i32, m.bounds.w as i32, m.bounds.h as i32, SWP_NOACTIVATE);
-            // The window owns the region from here on.
-            SetWindowRgn(h, Some(total), true);
-            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-            let _ = InvalidateRect(Some(h), None, true);
-        }
-    }
-
-    unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        if msg == WM_PAINT {
-            unsafe {
-                let mut ps = PAINTSTRUCT::default();
-                let dc = BeginPaint(h, &mut ps);
-                let outline = CreateSolidBrush(COLORREF(OUTLINE));
-                let nearest = CreateSolidBrush(COLORREF(NEAREST));
-                FillRect(dc, &ps.rcPaint, outline);
-                FILL.with(|f| {
-                    for r in f.borrow().iter() {
-                        let d = r.w.min(r.h) as i32;
-                        let rgn: HRGN = CreateRoundRectRgn(r.x as i32, r.y as i32, r.right() as i32 + 1, r.bottom() as i32 + 1, d, d);
-                        let _ = FillRgn(dc, rgn, nearest);
-                        let _ = DeleteObject(HGDIOBJ(rgn.0));
-                    }
+            // Nothing ticks while the pointer is still and the dock has settled.
+            if (p != posted || crate::glide::drag_needs_frames()) && !pending.swap(true, Ordering::SeqCst) {
+                posted = p;
+                let (a, pnd) = (app.clone(), pending.clone());
+                let _ = app.run_on_main_thread(move || {
+                    tick_on_main(&a);
+                    pnd.store(false, Ordering::SeqCst);
                 });
-                let _ = DeleteObject(HGDIOBJ(outline.0));
-                let _ = DeleteObject(HGDIOBJ(nearest.0));
-                let _ = EndPaint(h, &ps);
             }
-            return LRESULT(0);
+        };
+        // The end runs on the main thread; wait for it, so the Fixed save lands before automatic placement resumes.
+        let (tx, rx) = mpsc::channel();
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let dropped = end_on_main(&a, end);
+            let _ = tx.send(dropped);
+        });
+        guard.dropped = rx.recv_timeout(END_WAIT).unwrap_or(false);
+        drop(guard);
+    }
+
+    fn begin_on_main(p: Point) {
+        let Some((home, grab)) = crate::glide::drag_begin(p) else {
+            log("drag: the dock isn't laid out; the drag does nothing");
+            return;
+        };
+        let plan = plan(crate::glide::animations_on());
+        log(&format!("drag: held at {} {} (grab {:.2},{:.2}){}", home.monitor, home.spot.name(), grab.0, grab.1, if plan.instant { "; reduced motion: snaps are instant" } else { "" }));
+        let magnet = Magnet { monitor: home.monitor.clone(), held: Some(home.spot) };
+        SESSION.with(|s| *s.borrow_mut() = Some(Session { magnet, grab, home, plan }));
+    }
+
+    fn facts(grab: Point) -> Option<Facts> {
+        let p = pointer()?;
+        crate::glide::drag_facts(p, grab)
+    }
+
+    fn tick_on_main(app: &AppHandle) {
+        let Some((magnet, grab, plan)) = SESSION.with(|s| s.borrow().as_ref().map(|s| (s.magnet.clone(), s.grab, s.plan))) else { return };
+        let Some(f) = facts(grab) else { return };
+        let step = decide(&magnet, &f);
+        match step {
+            Step::Follow => crate::glide::drag_follow(app, f.pointer, grab, None),
+            Step::Stay => {}
+            Step::Release => {
+                log(&format!("drag: let go of {}", magnet.held.map_or("?", |s| s.name())));
+                crate::glide::drag_follow(app, f.pointer, grab, Some(plan.catch_ms));
+            }
+            Step::Snap(s) => {
+                log(&format!("drag: snapped to {} on {}", s.name(), magnet.monitor));
+                crate::glide::drag_place(app, Placement::new(magnet.monitor.clone(), s), plan.instant);
+            }
+            Step::Teleport(s) => {
+                log(&format!("drag: crossed to {}; teleporting to {}", f.monitor, s.name()));
+                crate::glide::drag_place(app, Placement::new(f.monitor.clone(), s), plan.instant);
+            }
         }
-        unsafe { DefWindowProcW(h, msg, w, l) }
+        let next = after(&magnet, step, &f);
+        SESSION.with(|s| {
+            if let Some(s) = s.borrow_mut().as_mut() {
+                s.magnet = next;
+            }
+        });
+    }
+
+    /// The drop or cancel, on the main thread. Returns whether it dropped (saved).
+    fn end_on_main(app: &AppHandle, end: End) -> bool {
+        let Some(s) = SESSION.with(|s| s.borrow_mut().take()) else { return false };
+        let f = facts(s.grab);
+        let done = finish(end, &s.magnet, f.as_ref(), &s.home);
+        if done.save {
+            // Save first, so an evaluation racing the snap already sees Fixed.
+            match crate::config::set_monitor_placement(&done.to.monitor, Some(fixed_entry(done.to.spot))) {
+                Ok(()) => log(&format!("drag: dropped at {} on {}; fixed there", done.to.spot.name(), done.to.monitor)),
+                Err(e) => log(&format!("drag: ERROR dropped at {} on {} but saving failed: {e}", done.to.spot.name(), done.to.monitor)),
+            }
+        } else {
+            log(&format!("drag: cancelled; back to {} {}", done.to.monitor, done.to.spot.name()));
+        }
+        crate::glide::drag_place(app, done.to, s.plan.instant);
+        done.save
+    }
+
+    /// The guard's last word (main thread): a drag that ended without `end_on_main` (a panic, a lost post) forgets its
+    /// session, and any follow left in the engine settles at its last spot.
+    fn abort_on_main() {
+        if SESSION.with(|s| s.borrow_mut().take()).is_some() {
+            log("drag: ERROR ended without a drop or cancel; settling");
+        }
+        crate::glide::drag_settle();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glide::{Shapes, box_logical, rest_frame};
 
-    /// Jason's pair: m0 at 100% (2560x1440 at the origin), m1 at 175% to its left and higher (negative origin).
+    /// Jason's pair: m0 1920x1080 at 100% (primary, at the origin); m1 2880x1800 at 175% to its left and higher.
     fn m0() -> Monitor {
-        Monitor { id: "m0".into(), bounds: Rect::new(0.0, 0.0, 2560.0, 1440.0), work: Rect::new(0.0, 0.0, 2560.0, 1440.0), scale: 1.0, primary: true }
+        Monitor { id: "m0".into(), bounds: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1080.0), scale: 1.0, primary: true }
     }
     fn m1() -> Monitor {
-        Monitor { id: "m1".into(), bounds: Rect::new(-3840.0, -700.0, 3840.0, 2160.0), work: Rect::new(-3840.0, -700.0, 3840.0, 2160.0), scale: 1.75, primary: false }
+        Monitor { id: "m1".into(), bounds: Rect::new(-2880.0, -435.0, 2880.0, 1800.0), work: Rect::new(-2880.0, -435.0, 2880.0, 1800.0), scale: 1.75, primary: false }
     }
-    const H: (f64, f64) = crate::placement::DOCK_SIZE;
+    const DOCK: (f64, f64) = (600.0, 56.0);
+
+    /// The candidates the engine builds (`glide::drag_facts`): each allowed spot's rest capsules, at live sizes.
+    fn cands(m: &Monitor) -> Vec<Candidate> {
+        let union = box_logical(&[m0(), m1()], 12.0);
+        allowed_spots(m)
+            .into_iter()
+            .map(|spot| {
+                let sizes = if spot.orientation() == Orientation::Vertical { Shapes::pair() } else { Shapes::one(DOCK.0, DOCK.1) };
+                let (f, _) = rest_frame(m, spot, 12.0, union, DOCK.1, &sizes);
+                let b = f.shape.bounds().offset(f.window.x, f.window.y);
+                Candidate { spot, rest: (b.cx(), b.cy()), size: (b.w, b.h) }
+            })
+            .collect()
+    }
+
+    fn facts(m: &Monitor, p: Point, grab: Point, settled: bool) -> Facts {
+        Facts { pointer: p, grab, monitor: m.id.clone(), bounds: m.bounds, scale: m.scale, settled, cands: cands(m) }
+    }
+
+    fn at(m: &Monitor, fx: f64, fy: f64) -> Point {
+        (m.bounds.x + fx * m.bounds.w, m.bounds.y + fy * m.bounds.h)
+    }
+
+    fn rest_of(m: &Monitor, s: Spot) -> Candidate {
+        *cands(m).iter().find(|c| c.spot == s).unwrap()
+    }
+
+    const MID: Point = (0.5, 0.5);
 
     #[test]
     fn the_pointer_picks_its_monitor_or_the_nearest_one() {
@@ -397,47 +531,124 @@ mod tests {
         assert!(monitor_at(&[], 0.0, 0.0).is_none());
     }
 
-    /// A point near each spot (fractions of the monitor) picks that spot, on both monitors and scales.
     #[test]
-    fn the_nearest_spot_follows_the_pointer_on_both_monitors() {
-        let near = [
-            (0.1, 0.95, Spot::BottomLeft),
-            (0.5, 0.97, Spot::BottomMiddle),
-            (0.9, 0.95, Spot::BottomRight),
-            (0.1, 0.04, Spot::TopLeft),
-            (0.5, 0.03, Spot::TopMiddle),
-            (0.9, 0.04, Spot::TopRight),
-            (0.02, 0.5, Spot::LeftMiddle),
-            (0.98, 0.5, Spot::RightMiddle),
-        ];
+    fn the_grab_is_a_fraction_of_the_capsules() {
+        let b = Rect::new(100.0, 1000.0, 600.0, 56.0);
+        assert_eq!(grab_of((400.0, 1028.0), &b), (0.5, 0.5));
+        assert_eq!(grab_of((100.0, 1000.0), &b), (0.0, 0.0));
+        assert_eq!(grab_of((0.0, 2000.0), &b), (0.0, 1.0), "clamped to the capsules");
+    }
+
+    /// A held dock stays while the pointer wanders inside the release radius, lets go past it, and (free) snaps only
+    /// inside the smaller snap radius: hysteresis.
+    #[test]
+    fn snap_and_release_with_hysteresis() {
         for m in [m0(), m1()] {
-            assert!(crate::glide::pair_fits(&m), "{}: the side spots are allowed", m.id);
-            for (fx, fy, want) in near {
-                let (x, y) = (m.bounds.x + fx * m.bounds.w, m.bounds.y + fy * m.bounds.h);
-                assert_eq!(nearest_spot(&m, H, x, y), want, "{} at ({fx}, {fy})", m.id);
-            }
+            let s = m.scale;
+            let bm = rest_of(&m, Spot::BottomMiddle);
+            // The grab at the dock's centre: the virtual dock's centre is the pointer (away from the edges).
+            let held = Magnet { monitor: m.id.clone(), held: Some(Spot::BottomMiddle) };
+            let free = Magnet { monitor: m.id.clone(), held: None };
+            let up = |d: f64| (bm.rest.0, bm.rest.1 - d * s);
+            assert_eq!(decide(&held, &facts(&m, up(150.0), MID, true)), Step::Stay, "{}: inside the release radius", m.id);
+            assert_eq!(decide(&held, &facts(&m, up(200.0), MID, true)), Step::Release, "{}: past it", m.id);
+            assert_eq!(decide(&held, &facts(&m, up(200.0), MID, false)), Step::Stay, "{}: never mid-glide", m.id);
+            // Free between the radii: it follows (no snap back at 150).
+            assert_eq!(decide(&free, &facts(&m, up(150.0), MID, true)), Step::Follow, "{}: between the radii", m.id);
+            assert_eq!(decide(&free, &facts(&m, up(100.0), MID, true)), Step::Snap(Spot::BottomMiddle), "{}: inside the snap radius", m.id);
+            assert_eq!(decide(&free, &facts(&m, at(&m, 0.5, 0.5), MID, true)), Step::Follow, "{}: mid-screen is free", m.id);
+            // The state after each step.
+            let f = facts(&m, up(100.0), MID, true);
+            assert_eq!(after(&free, Step::Snap(Spot::BottomMiddle), &f), held);
+            assert_eq!(after(&held, Step::Release, &f), free);
+        }
+    }
+
+    /// The virtual dock: a horizontal dock dragged to a side edge reaches the side spot, a vertical one dragged down
+    /// reaches a bottom spot (comparing the real dock's clamped centre never could).
+    #[test]
+    fn the_magnet_reaches_spots_of_the_other_orientation() {
+        for m in [m0(), m1()] {
+            let free = Magnet { monitor: m.id.clone(), held: None };
+            // A horizontal dock held near its left end, pointer at the left edge, mid-height.
+            let lm = rest_of(&m, Spot::LeftMiddle);
+            let p = (m.bounds.x + 20.0, lm.rest.1);
+            assert_eq!(decide(&free, &facts(&m, p, (0.1, 0.5), true)), Step::Snap(Spot::LeftMiddle), "{}", m.id);
+            let rm = rest_of(&m, Spot::RightMiddle);
+            assert_eq!(decide(&free, &facts(&m, (m.bounds.right() - 5.0, rm.rest.1), (0.9, 0.5), true)), Step::Snap(Spot::RightMiddle), "{}", m.id);
+            // A vertical pair held mid-column, dragged to the bottom middle.
+            let p = (m.bounds.cx(), m.bounds.bottom() - 30.0);
+            assert_eq!(decide(&free, &facts(&m, p, (0.5, 0.6), true)), Step::Snap(Spot::BottomMiddle), "{}", m.id);
         }
     }
 
     #[test]
-    fn side_spots_are_never_targets_where_the_pair_does_not_fit() {
+    fn side_spots_are_never_candidates_where_the_pair_does_not_fit() {
         let short = Monitor { id: "short".into(), bounds: Rect::new(0.0, 0.0, 1600.0, 500.0), work: Rect::new(0.0, 0.0, 1600.0, 500.0), scale: 1.0, primary: true };
         assert!(!crate::glide::pair_fits(&short));
         assert_eq!(allowed_spots(&short).len(), 6);
-        assert_ne!(nearest_spot(&short, H, 2.0, 250.0), Spot::LeftMiddle);
-        assert!(targets(&short, H, Spot::BottomMiddle).iter().all(|t| t.spot.orientation() == Orientation::Horizontal));
+        let f = facts(&short, (2.0, 250.0), (0.0, 0.5), true);
+        assert!(f.cands.iter().all(|c| c.spot.orientation() == Orientation::Horizontal));
+        assert_ne!(nearest(&f.cands, f.pointer, f.grab, &f.bounds).unwrap().0, Spot::LeftMiddle);
+    }
+
+    /// A free drop goes to the nearest allowed spot (each of the eight, both monitors) and is saved; a held drop stays.
+    #[test]
+    fn a_free_drop_goes_to_the_nearest_allowed_spot() {
+        let near = [
+            (0.12, 0.95, Spot::BottomLeft),
+            (0.5, 0.9, Spot::BottomMiddle),
+            (0.88, 0.95, Spot::BottomRight),
+            (0.12, 0.05, Spot::TopLeft),
+            (0.5, 0.1, Spot::TopMiddle),
+            (0.88, 0.05, Spot::TopRight),
+            (0.01, 0.45, Spot::LeftMiddle),
+            (0.99, 0.55, Spot::RightMiddle),
+        ];
+        for m in [m0(), m1()] {
+            let home = Placement::new(m.id.clone(), Spot::BottomMiddle);
+            let free = Magnet { monitor: m.id.clone(), held: None };
+            for (fx, fy, want) in near {
+                let f = facts(&m, at(&m, fx, fy), MID, true);
+                assert_eq!(finish(End::Drop, &free, Some(&f), &home), Finish { to: Placement::new(m.id.clone(), want), save: true }, "{} at ({fx}, {fy})", m.id);
+            }
+            let held = Magnet { monitor: m.id.clone(), held: Some(Spot::TopRight) };
+            let f = facts(&m, at(&m, 0.5, 0.5), MID, true);
+            assert_eq!(finish(End::Drop, &held, Some(&f), &home), Finish { to: Placement::new(m.id.clone(), Spot::TopRight), save: true }, "held: stays");
+        }
+    }
+
+    /// The pointer on the other monitor teleports the dock to that monitor's nearest spot, held there; a drop before
+    /// the teleport lands there too.
+    #[test]
+    fn crossing_monitors_teleports_to_the_nearest_spot_there() {
+        let on_m0 = Magnet { monitor: "m0".into(), held: None };
+        // Crossing from m0 into m1 near its right edge, low: m1's bottom right.
+        let f = facts(&m1(), (-10.0, 1300.0), MID, true);
+        assert_eq!(decide(&on_m0, &f), Step::Teleport(Spot::BottomRight));
+        assert_eq!(after(&on_m0, Step::Teleport(Spot::BottomRight), &f), Magnet { monitor: "m1".into(), held: Some(Spot::BottomRight) });
+        // Mid-height: m1's right side (the pair fits there).
+        let f = facts(&m1(), (-10.0, 465.0), MID, false);
+        assert_eq!(decide(&on_m0, &f), Step::Teleport(Spot::RightMiddle), "even mid-glide: the pointer's monitor wins");
+        // Back from m1 into m0 near its top-left corner.
+        let on_m1 = Magnet { monitor: "m1".into(), held: Some(Spot::RightMiddle) };
+        let f = facts(&m0(), (5.0, 20.0), MID, true);
+        assert_eq!(decide(&on_m1, &f), Step::Teleport(Spot::TopLeft));
+        // Dropped on m1 before the frame that teleports: m1's nearest spot, saved for m1.
+        let home = Placement::new("m0", Spot::BottomMiddle);
+        let f = facts(&m1(), (-10.0, 1300.0), MID, true);
+        assert_eq!(finish(End::Drop, &Magnet { monitor: "m0".into(), held: Some(Spot::BottomMiddle) }, Some(&f), &home), Finish { to: Placement::new("m1", Spot::BottomRight), save: true });
     }
 
     #[test]
-    fn the_overlay_draws_every_spot_and_fills_only_the_nearest() {
-        let m = m1();
-        let t = targets(&m, H, Spot::RightMiddle);
-        assert_eq!(t.len(), 6 + 2 * 2, "six horizontal docks plus option B's pair on each side");
-        assert!(t.iter().all(|t| t.filled == (t.spot == Spot::RightMiddle)));
-        assert_eq!(t.iter().filter(|t| t.filled).count(), 2, "the pair: main capsule and island");
-        for x in &t {
-            assert!(m.bounds.contains(&x.rect), "{:?} inside m1", x.rect);
+    fn cancel_returns_home_and_saves_nothing() {
+        let home = Placement::new("m0", Spot::BottomMiddle);
+        for magnet in [Magnet { monitor: "m1".into(), held: Some(Spot::TopRight) }, Magnet { monitor: "m0".into(), held: None }] {
+            let f = facts(&m0(), (300.0, 300.0), MID, true);
+            assert_eq!(finish(End::Cancel, &magnet, Some(&f), &home), Finish { to: home.clone(), save: false });
         }
+        // No cursor (the secure desktop) or no monitors: also home, unsaved.
+        assert_eq!(finish(End::Drop, &Magnet { monitor: "m0".into(), held: None }, None, &home), Finish { to: home, save: false });
     }
 
     #[test]
@@ -448,6 +659,17 @@ mod tests {
         assert_eq!(poll_end(true, true, false), Some(End::Cancel));
         assert_eq!(poll_end(false, false, true), Some(End::Cancel), "cancel wins over a release in the same poll");
     }
+
+    #[test]
+    fn reduced_motion_keeps_following_and_makes_every_snap_instant() {
+        let on = plan(true);
+        assert!(on.follow && !on.instant);
+        assert!((120.0..=150.0).contains(&on.catch_ms), "a short ease: {}", on.catch_ms);
+        let off = plan(false);
+        assert_eq!(off, MotionPlan { follow: true, instant: true, catch_ms: 0.0 });
+    }
+
+    const _: () = assert!(RELEASE > SNAP, "hysteresis: the release radius is the larger one");
 
     #[test]
     fn a_drop_saves_fixed_and_the_menu_turns_auto_back_on() {

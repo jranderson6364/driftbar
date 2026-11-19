@@ -41,6 +41,11 @@
 //! - Frames are paced by `DwmFlush` on a worker thread that lives only while a glide runs (nothing ticks at rest),
 //!   and applied on the main thread (composition objects are thread-affine), never more than one queued. Progress is
 //!   computed when the frame is applied. The region and clips are only touched when the window-relative shape changes.
+//! - A drag (T18, `drag.rs` decides): the window follows the pointer in its orientation's box ([`follow_frame`]),
+//!   clamped inside the pointer's monitor, the capsules sliding inside the box where the clamp stops it; a release
+//!   eases back under the pointer over [`CATCH_MS`]; snaps, teleports, the drop and a cancel are ordinary moves
+//!   (`start`, which ends the follow), or jumps with reduced motion. The page hears `start` when a follow begins and
+//!   `move` only when the window-relative shape changes.
 //! - The backend owns the window-relative rects while moving and tells the page (`dock-placement` events, phase
 //!   `move`) on every frame where they change; at rest the page drives its own size changes ([`set_shapes`]).
 
@@ -68,6 +73,8 @@ pub const TELEPORT_MS: f64 = 400.0;
 pub const TELEPORT_FADE: (f64, f64) = (0.35, 0.65);
 /// The smallest a capsule gets at the bottom of a teleport (physical px): never an empty region.
 pub const TELEPORT_MIN: f64 = 4.0;
+/// T18: the catch-up after the magnet lets go (ms): the dock eases from its spot back under the pointer, no jump.
+pub const CATCH_MS: f64 = 140.0;
 
 // --- geometry --------------------------------------------------------------------------------------------------------
 
@@ -457,6 +464,32 @@ pub fn same_monitor_frame(from: &Frame, to: &Frame, e: f64) -> Frame {
     Frame { window: win, shape: screen.offset(-win.x, -win.y).round().clamped_into(win.w, win.h) }
 }
 
+/// T18: a drag's follow frame. `shape` is the current orientation's rest layout inside a `size` window
+/// (window-relative physical px); the capsules move so the grab point (`grab`, a fraction of their bounds) sits under
+/// `pointer`. The window keeps its size and stays inside `bounds` (the pointer's monitor); where that clamp stops it
+/// (the horizontal box is about as wide as the narrowest monitor), the capsules slide inside the window instead, and
+/// they too stay inside it, as one piece (the pair keeps its gap).
+pub fn follow_frame(shape: &Shape, size: (f64, f64), pointer: Point, grab: Point, bounds: &Rect) -> Frame {
+    let b = shape.bounds();
+    let want = Rect::new(pointer.0 - grab.0 * b.w - b.x, pointer.1 - grab.1 * b.h - b.y, size.0, size.1);
+    let win = want.clamped_into(bounds).round();
+    keep_inside(&shape.offset(want.x - win.x, want.y - win.y), win)
+}
+
+/// `shape` (window-relative, maybe partly outside `win`) moved as one piece inside the window, rounded.
+fn keep_inside(shape: &Shape, win: Rect) -> Frame {
+    let b = shape.bounds();
+    let c = b.clamped_into(&Rect::new(0.0, 0.0, win.w, win.h));
+    Frame { window: win, shape: shape.offset(c.x - b.x, c.y - b.y).round().clamped_into(win.w, win.h) }
+}
+
+/// T18: a frame moved inside `bounds` (the monitor) with its capsules kept where they are on the screen (as far as the
+/// window allows). For a morph's union box grown from a follow frame, which may poke off the monitor.
+pub fn kept_on(f: &Frame, bounds: &Rect) -> Frame {
+    let win = f.window.clamped_into(bounds).round();
+    keep_inside(&f.shape.offset(f.window.x - win.x, f.window.y - win.y), win)
+}
+
 /// `shape` scaled by `k` about its main capsule's centre (the pair shrinks into the main capsule), each capsule at
 /// least [`TELEPORT_MIN`] on each axis, rounded.
 pub fn shrunk(shape: &Shape, k: f64) -> Shape {
@@ -499,10 +532,11 @@ pub fn content_opacity(jumps: bool, p: f64) -> f64 {
     }
 }
 
-/// Region readback points for a window-relative shape: points that must be inside (each capsule's centre and both
-/// round ends) and, when the island is clear of the main capsule, one in the gap that must be outside.
+/// A point (x, y).
 pub type Point = (f64, f64);
 
+/// Region readback points for a window-relative shape: points that must be inside (each capsule's centre and both
+/// round ends) and, when the island is clear of the main capsule, one in the gap that must be outside.
 pub fn probe_points(shape: &Shape) -> (Vec<Point>, Option<Point>) {
     let mut inside = Vec::new();
     for c in shape.capsules() {
@@ -564,13 +598,14 @@ pub enum StartAction {
     Glide { cross: bool },
 }
 
-/// The pure `place` decision. `heading`: the destination of the glide in flight. `window_monitor` / `window_scale`:
+/// The pure `place` decision. `at_rest`: where the dock rests (None while it follows a drag, T18: it is at no spot,
+/// so even its last spot is a real move). `heading`: the destination of the glide in flight. `window_monitor` / `window_scale`:
 /// where the window is right now (`monitor_of` its rect, its DPI); `to_monitor` / `to_scale`: the destination's.
 #[allow(clippy::too_many_arguments)]
-pub fn start_action(to: &Placement, at_rest: &Placement, heading: Option<&Placement>, visible: bool, window_monitor: Option<usize>, window_scale: f64, to_monitor: usize, to_scale: f64) -> StartAction {
+pub fn start_action(to: &Placement, at_rest: Option<&Placement>, heading: Option<&Placement>, visible: bool, window_monitor: Option<usize>, window_scale: f64, to_monitor: usize, to_scale: f64) -> StartAction {
     match heading {
         Some(h) if h == to => return StartAction::Ignore,
-        None if to == at_rest => return StartAction::Ignore,
+        None if Some(to) == at_rest => return StartAction::Ignore,
         _ => {}
     }
     if !visible {
@@ -669,7 +704,7 @@ pub struct PlacementEvent {
 #[allow(unused_imports)] // for search.rs `place` (handoff request 0)
 pub use win::capsule_on_screen;
 #[cfg(windows)]
-pub use win::{dock_scale_changed, display_event, layout_window, readback_count, request, set_shapes, snapshot, test_steps_done};
+pub use win::{animations_on, dock_scale_changed, display_event, drag_begin, drag_facts, drag_follow, drag_needs_frames, drag_place, drag_settle, layout_window, readback_count, request, set_shapes, snapshot, test_steps_done};
 
 #[cfg(windows)]
 mod win {
@@ -695,6 +730,10 @@ mod win {
     static REDECIDE: AtomicBool = AtomicBool::new(false);
     /// A display change arrived during a glide: re-lay out when it ends.
     static RELAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
+    /// T18: a glide is in flight, or a drag's catch-up runs: the drag thread keeps posting frames while the pointer
+    /// is still (a release waits for the glide to settle; the catch-up eases on its own).
+    static GLIDING: AtomicBool = AtomicBool::new(false);
+    static CATCHING: AtomicBool = AtomicBool::new(false);
     /// The last placement event (for `get_dock_layout`), any thread.
     static SNAPSHOT: Mutex<Option<PlacementEvent>> = Mutex::new(None);
 
@@ -750,6 +789,14 @@ mod win {
         label: String,
     }
 
+    /// T18: a drag's free follow (main thread only).
+    struct Follow {
+        pointer: Point,
+        grab: Point,
+        /// The catch-up after a release: from this frame, started then, over this many ms.
+        catch: Option<(Frame, Instant, f64)>,
+    }
+
     struct Engine {
         app: AppHandle,
         hwnd: isize,
@@ -770,6 +817,8 @@ mod win {
         /// The last window-relative shape the page was told about (logical), to emit `move` only on change.
         told: Option<Shape>,
         glide: Option<Glide>,
+        /// T18: the dock follows a drag's pointer (at no spot; `placement` is the last spot it held).
+        follow: Option<Follow>,
         next_glide: u64,
         /// Readback after every apply (DRIFTBAR_PLACE_TEST=1).
         checking: bool,
@@ -792,7 +841,8 @@ mod win {
     }
 
     thread_local! {
-        static DEFERRED: RefCell<Deferred<Placement>> = const { RefCell::new(Deferred::new()) };
+        /// The request carries its `instant` flag (T18 reduced-motion drags).
+        static DEFERRED: RefCell<Deferred<(Placement, bool)>> = const { RefCell::new(Deferred::new()) };
     }
 
     /// The engine is out of its cell (a nested call from inside a Win32 call)?
@@ -816,8 +866,8 @@ mod win {
             if d.rescale {
                 dock_scale_changed(app);
             }
-            if let Some(p) = d.request {
-                start(app, p);
+            if let Some((p, instant)) = d.request {
+                start(app, p, instant);
             }
         }
         if REDECIDE.swap(false, Ordering::SeqCst) {
@@ -841,7 +891,7 @@ mod win {
     }
 
     /// Windows "Animation effects" (Settings > Accessibility > Visual effects): off means reduced motion.
-    fn animations_on() -> bool {
+    pub fn animations_on() -> bool {
         let mut on = win32::core::BOOL(1);
         let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok();
         !ok || on.as_bool()
@@ -1048,6 +1098,120 @@ mod win {
             crate::windows::set_dock_monitor(m.map(|b| win_rect(&b)));
             REDECIDE.store(true, Ordering::SeqCst);
         }
+
+        /// T18: applies the follow frame at the follow's pointer (or the catch-up's frame toward it). Returns the
+        /// `move` event when the window-relative shape changed (a pure translation of the window sends nothing).
+        fn follow_step(&mut self) -> Option<PlacementEvent> {
+            let (pointer, grab, catch) = self.follow.as_ref().map(|f| (f.pointer, f.grab, f.catch))?;
+            let cur = self.applied?;
+            let i = self.monitor_index(&self.placement.monitor)?;
+            let bounds = self.monitors[i].bounds;
+            let scale = self.scale();
+            let size = (cur.window.w, cur.window.h);
+            let rest = shape_in_window(&self.anchor, &self.sizes_for(self.placement.orientation), scale, &Rect::new(0.0, 0.0, size.0, size.1));
+            let target = follow_frame(&rest, size, pointer, grab, &bounds);
+            let f = match catch {
+                Some((from, t0, ms)) => {
+                    let p = (t0.elapsed().as_secs_f64() * 1000.0 / ms).min(1.0);
+                    if p >= 1.0
+                        && let Some(fl) = self.follow.as_mut()
+                    {
+                        fl.catch = None;
+                    }
+                    // Both ends are the orientation's box on this monitor: a plain same-size interpolation.
+                    same_monitor_frame(&from, &target, ease(p))
+                }
+                None => target,
+            };
+            CATCHING.store(self.follow.as_ref().is_some_and(|f| f.catch.is_some()), Ordering::SeqCst);
+            self.apply(f);
+            if self.told == Some(f.shape.scaled(1.0 / scale)) {
+                return None;
+            }
+            let (anchor, at) = (self.anchor, self.placement.clone());
+            Some(self.event("move", 0.0, 0.0, false, 1.0, anchor, &at))
+        }
+    }
+
+    // --- T18: the drag's window path (main thread; `drag.rs` decides, this moves) -------------------------------------
+
+    /// A drag starts with the pointer at `p`: where the dock is (or is heading) and the grab fraction.
+    pub fn drag_begin(p: Point) -> Option<(Placement, Point)> {
+        with_engine(|e| {
+            let f = e.applied?;
+            let home = e.glide.as_ref().map_or_else(|| e.placement.clone(), |g| g.to.clone());
+            Some((home, crate::drag::grab_of(p, &f.shape.bounds().offset(f.window.x, f.window.y))))
+        })
+        .flatten()
+    }
+
+    /// What the magnet needs for one frame with the pointer at `p`: its monitor and every allowed spot there (its rest
+    /// capsules at the page's live sizes).
+    pub fn drag_facts(p: Point, grab: Point) -> Option<crate::drag::Facts> {
+        with_engine(|e| {
+            let m = crate::drag::monitor_at(&e.monitors, p.0, p.1)?.clone();
+            let cands = crate::drag::allowed_spots(&m)
+                .into_iter()
+                .map(|spot| {
+                    let (f, _) = rest_frame(&m, spot, e.offset, e.box_l, e.dock_h, &e.sizes_for(spot.orientation()));
+                    let b = f.shape.bounds().offset(f.window.x, f.window.y);
+                    crate::drag::Candidate { spot, rest: (b.cx(), b.cy()), size: (b.w, b.h) }
+                })
+                .collect();
+            Some(crate::drag::Facts { pointer: p, grab, monitor: m.id, bounds: m.bounds, scale: m.scale, settled: e.glide.is_none(), cands })
+        })
+        .flatten()
+    }
+
+    /// The dock follows the pointer `p` (grab point under it, clamped to its monitor). The first call after a hold
+    /// starts the follow: the page hears `start` (it draws the backend's rects from here on) and, with `catch` (ms,
+    /// from a release), the dock eases from its spot to the pointer first. Ignored while a glide runs.
+    pub fn drag_follow(app: &AppHandle, p: Point, grab: Point, catch: Option<f64>) {
+        let evs = with_engine(|e| {
+            if e.glide.is_some() {
+                return Vec::new();
+            }
+            let mut evs = Vec::new();
+            if e.follow.is_none() {
+                let from = e.applied;
+                let catch = catch.filter(|ms| *ms > 0.0).and_then(|ms| from.map(|f| (f, Instant::now(), ms)));
+                e.follow = Some(Follow { pointer: p, grab, catch });
+                e.pin = pin_of(&e.anchor);
+                let (anchor, at) = (e.anchor, e.placement.clone());
+                evs.push(e.event("start", 0.0, 0.0, false, 1.0, anchor, &at));
+            }
+            if let Some(f) = e.follow.as_mut() {
+                f.pointer = p;
+                f.grab = grab;
+            }
+            evs.extend(e.follow_step());
+            evs
+        })
+        .unwrap_or_default();
+        for ev in evs {
+            emit(app, ev);
+        }
+    }
+
+    /// A snap, a teleport, a drop or a cancel: an ordinary move (it ends any follow), or a jump when `instant`.
+    pub fn drag_place(app: &AppHandle, to: Placement, instant: bool) {
+        start(app, to, instant);
+    }
+
+    /// The drag is over: a follow still left in the engine (a drag that ended abnormally) glides back to its last spot,
+    /// so the dock rests somewhere and the page leaves its moving state.
+    pub fn drag_settle() {
+        CATCHING.store(false, Ordering::SeqCst);
+        let back = with_engine(|e| e.follow.is_some().then(|| (e.app.clone(), e.placement.clone()))).flatten();
+        if let Some((app, p)) = back {
+            log("placement: a drag left the dock following; settling at its last spot");
+            start(&app, p, false);
+        }
+    }
+
+    /// The drag thread should keep posting frames even while the pointer is still.
+    pub fn drag_needs_frames() -> bool {
+        GLIDING.load(Ordering::SeqCst) || CATCHING.load(Ordering::SeqCst)
     }
 
     fn emit(app: &AppHandle, ev: PlacementEvent) {
@@ -1064,7 +1228,7 @@ mod win {
         let sizes = [Shapes::one(max_capsule_width(box_l).min(dock_h * 4.0), dock_h), Shapes::pair()];
         let anchor = Anchor { x: 0.0, y: 0.0, h: Align::Center, v: Align::End };
         let pin = pin_of(&anchor);
-        let mut e = Engine { app: app.clone(), hwnd, monitors, box_l, dock_h, pin, offset, margin, placement: home.clone(), anchor, sizes, applied: None, told: None, glide: None, next_glide: 0, checking, rest_logged: false };
+        let mut e = Engine { app: app.clone(), hwnd, monitors, box_l, dock_h, pin, offset, margin, placement: home.clone(), anchor, sizes, applied: None, told: None, glide: None, follow: None, next_glide: 0, checking, rest_logged: false };
         for (i, m) in e.monitors.iter().enumerate() {
             log(&format!("placement: m{i} {} bounds {:?} work {:?} scale {} primary {}", m.id, m.bounds, m.work, m.scale, m.primary));
         }
@@ -1089,12 +1253,15 @@ mod win {
             DEFERRED.with(|d| d.borrow_mut().shapes[idx(orientation)] = Some(shapes));
             return;
         }
-        with_engine(|e| {
+        let moved = with_engine(|e| {
             e.sizes[idx(orientation)] = shapes;
             if e.glide.is_some() || orientation != e.placement.orientation {
-                return;
+                return None;
             }
-            let Some(cur) = e.applied else { return };
+            if e.follow.is_some() {
+                return e.follow_step().map(|ev| (e.app.clone(), ev)); // following a drag: the new size at the pointer
+            }
+            let cur = e.applied?;
             let scale = e.scale();
             let f = Frame { window: cur.window, shape: shape_in_window(&e.anchor, &shapes, scale, &cur.window) };
             e.apply(f);
@@ -1107,18 +1274,24 @@ mod win {
                 let screen = f.shape.main.offset(f.window.x, f.window.y);
                 log(&format!("placement: first page shape {}x{} logical; window {:?}; capsule on screen {:?}", shapes.main.w, shapes.main.h, f.window, screen));
             }
-        });
+            None
+        })
+        .flatten();
+        if let Some((app, ev)) = moved {
+            emit(&app, ev);
+        }
     }
 
     /// Asks for a move to `want` (any thread). Glides when the dock is visible; jumps when it is hidden.
     pub fn request(app: &AppHandle, want: Placement) {
         let a = app.clone();
-        let _ = app.run_on_main_thread(move || start(&a, want));
+        let _ = app.run_on_main_thread(move || start(&a, want, false));
     }
 
-    fn start(app: &AppHandle, want: Placement) {
+    /// `instant`: jump instead of gliding or teleporting (T18: a drag's snaps with reduced motion). Main thread.
+    fn start(app: &AppHandle, want: Placement, instant: bool) {
         if engine_busy() {
-            DEFERRED.with(|d| d.borrow_mut().request = Some(want));
+            DEFERRED.with(|d| d.borrow_mut().request = Some((want, instant)));
             return;
         }
         let started = with_engine(|e| {
@@ -1131,10 +1304,18 @@ mod win {
             let from = e.applied?;
             let to_mon = e.monitor_index(&to.monitor)?;
             let from_mon = monitor_of(&from.window, &e.monitors);
-            let action = start_action(&to, &e.placement, e.glide.as_ref().map(|g| &g.to), visible, from_mon, e.scale(), to_mon, e.monitors[to_mon].scale);
+            // Following a drag, the dock rests at no spot: even its last one is a real move (the follow ends here).
+            let following = e.follow.take().is_some();
+            CATCHING.store(false, Ordering::SeqCst);
+            let at_rest = (!following).then_some(&e.placement);
+            let mut action = start_action(&to, at_rest, e.glide.as_ref().map(|g| &g.to), visible, from_mon, e.scale(), to_mon, e.monitors[to_mon].scale);
+            if instant && matches!(action, StartAction::Glide { .. }) {
+                action = StartAction::Jump; // reduced motion: no glide and no fade either
+            }
             let cross = match action {
                 StartAction::Ignore => return None,
                 StartAction::Jump => {
+                    GLIDING.store(false, Ordering::SeqCst);
                     if let Some(old) = e.glide.take() {
                         old.done.store(true, Ordering::SeqCst);
                     }
@@ -1162,7 +1343,10 @@ mod win {
             if morph && !same_size(&from.window, e.box_l) {
                 let (uw, uh) = box_px(e.box_l, scale);
                 let anchor = e.anchor;
-                let grown = resized(&from, &anchor, uw, uh);
+                let mut grown = resized(&from, &anchor, uw, uh);
+                if following && let Some(i) = from_mon {
+                    grown = kept_on(&grown, &e.monitors[i].bounds); // a follow frame's union box may poke off its monitor
+                }
                 e.apply(grown);
                 from = grown;
             }
@@ -1193,6 +1377,7 @@ mod win {
                 done: done.clone(),
                 label,
             });
+            GLIDING.store(true, Ordering::SeqCst);
             e.pin = pin_of(&e.anchor);
             let ev = e.event("start", 0.0, ms, cross, 1.0, to_anchor, &to);
             // A teleport decides the destination's mode now, before the grow-in (T16 bug: it grew in full, then
@@ -1314,6 +1499,7 @@ mod win {
             }
             // Landed.
             g.done.store(true, Ordering::SeqCst);
+            GLIDING.store(false, Ordering::SeqCst);
             e.placement = g.to.clone();
             let (_, anchor, _) = e.rest(&g.to);
             e.anchor = anchor;
@@ -1401,8 +1587,8 @@ mod win {
             return;
         }
         with_engine(|e| {
-            if e.glide.is_some() || e.applied.is_none() {
-                return;
+            if e.glide.is_some() || e.follow.is_some() || e.applied.is_none() {
+                return; // a glide or a drag's follow applies its own frames (the follow stays on its monitor)
             }
             let applied_scale = e.monitor_index(&e.placement.monitor).map(|i| e.monitors[i].scale);
             if applied_scale == Some(e.scale()) && e.applied.is_some_and(|f| f == e.rest(&e.placement).0) {
@@ -1423,8 +1609,8 @@ mod win {
     pub fn display_event(_app: &AppHandle, why: &str) {
         let why = why.to_string();
         with_engine(|e| {
-            if e.glide.is_some() {
-                RELAYOUT_PENDING.store(true, Ordering::SeqCst);
+            if e.glide.is_some() || e.follow.is_some() {
+                RELAYOUT_PENDING.store(true, Ordering::SeqCst); // a drag's drop or cancel ends with a glide or a jump
                 return;
             }
             if refresh_monitors(e, &why) {
@@ -1454,6 +1640,57 @@ mod tests {
     const DOCK_H: f64 = 56.0;
     fn dock(w: f64) -> Shapes {
         Shapes::one(w, 56.0)
+    }
+
+    /// T18: the follow frame keeps the grab point under the pointer, slides freely across the (nearly monitor-wide)
+    /// horizontal box, and keeps the window and the capsules inside the pointer's monitor, on both monitors and scales.
+    #[test]
+    fn a_follow_keeps_the_grab_under_the_pointer_and_stays_on_the_monitor() {
+        let union = box_logical(&[m0(), m1()], OFF);
+        for m in [m0(), m1()] {
+            for (spot, sizes) in [(Spot::BottomMiddle, dock(700.0)), (Spot::LeftMiddle, Shapes::pair())] {
+                let (rest, _) = rest_frame(&m, spot, OFF, union, DOCK_H, &sizes);
+                let size = (rest.window.w, rest.window.h);
+                let grab = (0.3, 0.4);
+                let on_screen = |f: &Frame| f.shape.bounds().offset(f.window.x, f.window.y);
+                let check = |f: &Frame, what: &str| {
+                    assert!(m.bounds.contains(&f.window), "{} {} {what}: window {:?} inside the monitor", m.id, spot.name(), f.window);
+                    assert!(m.bounds.contains(&on_screen(f)), "{} {} {what}: capsules inside the monitor", m.id, spot.name());
+                    assert_eq!((f.window.w, f.window.h), size, "the window keeps its box");
+                    assert_eq!((f.shape.main.w, f.shape.main.h), (rest.shape.main.w, rest.shape.main.h), "the dock keeps its size");
+                    if let (Some(i), Some(j)) = (f.shape.island, rest.shape.island) {
+                        assert_eq!(f.shape.main.y - i.bottom(), rest.shape.main.y - j.bottom(), "the pair keeps its gap");
+                    }
+                };
+                // Mid-screen, and 100 px further right: the grab point stays under the pointer.
+                for dx in [0.0, 100.0] {
+                    let p = (m.bounds.cx() + dx, m.bounds.cy());
+                    let f = follow_frame(&rest.shape, size, p, grab, &m.bounds);
+                    check(&f, "mid-screen");
+                    let b = on_screen(&f);
+                    assert!((b.x + grab.0 * b.w - p.0).abs() <= 1.0 && (b.y + grab.1 * b.h - p.1).abs() <= 1.0, "{} {}: grab under the pointer at dx {dx}", m.id, spot.name());
+                }
+                // Past the top-left corner and the bottom-right corner: clamped flush to the monitor's edges.
+                let f = follow_frame(&rest.shape, size, (m.bounds.x + 1.0, m.bounds.y + 1.0), grab, &m.bounds);
+                check(&f, "top left");
+                assert_eq!((on_screen(&f).x, on_screen(&f).y), (m.bounds.x, m.bounds.y));
+                let f = follow_frame(&rest.shape, size, (m.bounds.right() - 1.0, m.bounds.bottom() - 1.0), grab, &m.bounds);
+                check(&f, "bottom right");
+                assert_eq!((on_screen(&f).right(), on_screen(&f).bottom()), (m.bounds.right(), m.bounds.bottom()));
+            }
+        }
+    }
+
+    /// T18: a morph's union box grown from a follow frame high on m0 would poke above it; it is moved back inside the
+    /// monitor with the capsules unmoved on the screen.
+    #[test]
+    fn a_union_box_grown_from_a_follow_frame_stays_on_the_monitor() {
+        let m = m0();
+        let shape = Shape::one(r(500.0, 700.0, 700.0, 56.0));
+        let grown = Frame { window: r(0.0, -400.0, 1621.0, 778.0), shape };
+        let kept = kept_on(&grown, &m.bounds);
+        assert!(m.bounds.contains(&kept.window));
+        assert_eq!(kept.shape.offset(kept.window.x, kept.window.y), shape.offset(0.0, -400.0), "the capsules stay put on the screen");
     }
 
     #[test]
@@ -1850,11 +2087,11 @@ mod tests {
         let bm = Placement::new("m0", Spot::BottomMiddle);
         let rm = Placement::new("m0", Spot::RightMiddle);
         // Heading to RM already: a second place(RM) is ignored; place(BM) retargets.
-        assert_eq!(start_action(&rm, &bm, Some(&rm), true, Some(0), 1.0, 0, 1.0), StartAction::Ignore);
-        assert_eq!(start_action(&bm, &bm, Some(&rm), true, Some(0), 1.0, 0, 1.0), StartAction::Glide { cross: false });
+        assert_eq!(start_action(&rm, Some(&bm), Some(&rm), true, Some(0), 1.0, 0, 1.0), StartAction::Ignore);
+        assert_eq!(start_action(&bm, Some(&bm), Some(&rm), true, Some(0), 1.0, 0, 1.0), StartAction::Glide { cross: false });
         // At rest at BM: place(BM) does nothing; hidden: a jump.
-        assert_eq!(start_action(&bm, &bm, None, true, Some(0), 1.0, 0, 1.0), StartAction::Ignore);
-        assert_eq!(start_action(&rm, &bm, None, false, Some(0), 1.0, 0, 1.0), StartAction::Jump);
+        assert_eq!(start_action(&bm, Some(&bm), None, true, Some(0), 1.0, 0, 1.0), StartAction::Ignore);
+        assert_eq!(start_action(&rm, Some(&bm), None, false, Some(0), 1.0, 0, 1.0), StartAction::Jump);
     }
 
     #[test]
@@ -1864,11 +2101,11 @@ mod tests {
         let m1 = Placement::new("m1", Spot::BottomMiddle);
         // Gliding m0 -> m1; past the switch the window is on m1 at 175%. place(m0) again: a crossing back (the
         // placement still says m0, which made it a same-monitor glide before the fix).
-        assert_eq!(start_action(&m0, &m0, Some(&m1), true, Some(1), 1.75, 0, 1.0), StartAction::Glide { cross: true });
+        assert_eq!(start_action(&m0, Some(&m0), Some(&m1), true, Some(1), 1.75, 0, 1.0), StartAction::Glide { cross: true });
         // Before the switch (still on m0 at 100%): back to m0 is a plain glide.
-        assert_eq!(start_action(&m0, &m0, Some(&m1), true, Some(0), 1.0, 0, 1.0), StartAction::Glide { cross: false });
+        assert_eq!(start_action(&m0, Some(&m0), Some(&m1), true, Some(0), 1.0, 0, 1.0), StartAction::Glide { cross: false });
         // Same monitor but another DPI (the window lags): still a crossing.
-        assert_eq!(start_action(&m0, &m1, None, true, Some(0), 1.75, 0, 1.0), StartAction::Glide { cross: true });
+        assert_eq!(start_action(&m0, Some(&m1), None, true, Some(0), 1.75, 0, 1.0), StartAction::Glide { cross: true });
     }
 
     #[test]

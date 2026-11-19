@@ -242,7 +242,10 @@
     const ctrl = new DockController("full", parseMs(tok("--t-collapse-delay")), (mode) => (modeChange(teleporting) === "snap" ? snapTo(mode) : animateTo(mode)));
     for (const el of [surface, islandEl]) {
       el.addEventListener("pointerenter", () => ctrl.enter());
-      el.addEventListener("pointerleave", () => ctrl.leave());
+      // T18: during a drag the dock stays expanded while the pointer wanders off it (a held dock); the end re-checks.
+      el.addEventListener("pointerleave", () => {
+        if (!dragging) ctrl.leave();
+      });
     }
     // The right-click menu is modal and swallows pointerleave; when it closes with the pointer elsewhere,
     // start the collapse delay as if the pointer had just left.
@@ -369,8 +372,9 @@
       }
     };
 
-    // T17: drag the dock to a spot. A left press on the background or the clock (never an icon: icons drag to reorder
-    // pins) that moves past the threshold starts it; the backend does the rest and reports the end (`dock-drag`).
+    // T17/T18: drag the dock. A left press on the background or the clock (never an icon: icons drag to reorder pins)
+    // that moves past the threshold starts it; the backend moves the dock (it follows the pointer and snaps to spots,
+    // drawn through the usual `dock-placement` events) and reports the end (`dock-drag`).
     const dragThreshold = tokPx("--dock-drag-threshold", 6);
     let press: { x: number; y: number; id: number } | null = null;
     const pressOn = (root: HTMLElement) => (e: PointerEvent) => {
@@ -412,6 +416,7 @@
       clearTimeout(dragStuck);
       dragging = false;
       quietUntil = performance.now() + DRAG_QUIET_MS;
+      if (!surface.matches(":hover") && !islandEl.matches(":hover")) ctrl.leave();
     }).then((u) => (disposed ? u() : (unlistenDrag = u)));
 
     let unlisten: (() => void) | undefined;
