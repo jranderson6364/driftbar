@@ -1,8 +1,8 @@
-# Status: Driftbar
+﻿# Status: Driftbar
 
 Only the Lead edits this file. Updated: 2026-11-17
 
-**Lead:** Claude Code · **Operator:** Codex · **Rules:** docs/RULES.md
+**Lead:** Claude Code Â· **Operator:** Codex Â· **Rules:** docs/RULES.md
 
 ## Phase
 | Phase | Gate met | Date |
@@ -21,7 +21,7 @@ Only the Lead edits this file. Updated: 2026-11-17
 | S Spec | Yes, approved by Jason | 2026-11-17 |
 | K Style board (vertical dock) | Yes: Jason picked B Split (DECISIONS #34) | 2026-11-17 |
 | V Slice (borderless capture, glide, vertical capsule) | Yes: capture (T10), glide incl. monitor crossing (T12) and B's two-capsule split (T13) passed; glide and split approved by Jason by eye | 2026-11-17 |
-| W Waves (T14 → T15/T16 → T17) | Waves 1–2 merged and tried by Jason; wave 3 (T17) running | |
+| W Waves (T14 â†’ T15/T16 â†’ T17) | Waves 1â€“2 merged and tried by Jason; wave 3 (T17) running | |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
@@ -37,13 +37,13 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T09 Polish (wave 5) | `t09-polish` (done) | squash of claude/feat-t09-3b9c5b (173646a) | tasks/T09-polish.md | **merged** 2026-11-17 | 81 + 183 tests. **Feel and stacked clock approved by Jason by eye** (takeover on). Not verified: 60 fps recording, reduced motion live |
 | T10 Capture spike (M2 slice step 1) | `t10-capture` (done) | squash of claude/feat-t10-ed8d26 (a901ab1) | tasks/T10-capture-spike.md | **merged** 2026-11-17 | Passed: GDI half-size, 7.8/16.4 ms, +0 MB, no border possible (DECISIONS #33) |
 | T11 Vertical style board (M2 K) | `t11-board` (done) | branch claude/feat-t11-8b3888 (bedfc9d), not merged | tasks/T11-vertical-board.md | **done** | Jason picked B; written into STYLE.md |
-| T12 Glide spike (M2 slice steps 2–3) | `t12-glide` (done) | branch claude/feat-t12-0986d8 (9b891d3), not merged | tasks/T12-glide-spike.md | **done** | (a) SetWindowPos: 120 Hz, 0 frames > 25 ms, 105–117 MB. **Jason watched: smooth, including the monitor crossing** (plain move, no fade needed). Open: B's two-part clip |
-| T13 Split clip (M2 slice step 3) | `t12-glide` (done) | claude/feat-t12-0986d8 (e1d5b9e), not merged | tasks/T13-split-clip.md | **done** | Two backdrop sprites + union region: 0 mismatches, ≤ 14.5 ms frames, 104–120 MB. **Jason: looks right** (gap sharp, ends round, split clean) |
-| T14 Foundation (M2 wave 1) | `t14-foundation` (done) | squash of claude/feat-t14-2535bf (8dc349f) | tasks/T14-foundation.md | **merged** 2026-11-17 | 89 + 225 tests; place test 0 mismatches; resting RAM 107–119 MB (per-orientation box). Lead fix: search opens beside the capsule. Not verified by eye: the orientation-change resize |
+| T12 Glide spike (M2 slice steps 2â€“3) | `t12-glide` (done) | branch claude/feat-t12-0986d8 (9b891d3), not merged | tasks/T12-glide-spike.md | **done** | (a) SetWindowPos: 120 Hz, 0 frames > 25 ms, 105â€“117 MB. **Jason watched: smooth, including the monitor crossing** (plain move, no fade needed). Open: B's two-part clip |
+| T13 Split clip (M2 slice step 3) | `t12-glide` (done) | claude/feat-t12-0986d8 (e1d5b9e), not merged | tasks/T13-split-clip.md | **done** | Two backdrop sprites + union region: 0 mismatches, â‰¤ 14.5 ms frames, 104â€“120 MB. **Jason: looks right** (gap sharp, ends round, split clean) |
+| T14 Foundation (M2 wave 1) | `t14-foundation` (done) | squash of claude/feat-t14-2535bf (8dc349f) | tasks/T14-foundation.md | **merged** 2026-11-17 | 89 + 225 tests; place test 0 mismatches; resting RAM 107â€“119 MB (per-orientation box). Lead fix: search opens beside the capsule. Not verified by eye: the orientation-change resize |
 | T15 Placement (M2 wave 2) | `t15-placement` (done) | squash of claude/feat-t15-f7ca9f (8ee7072) | tasks/T15-placement.md | **merged** 2026-11-17 | Idle 99 MB; m1 pair 122 MB. Gaps listed in handoff. Not verified: choices by eye |
-| T16 Vertical layout (M2 wave 2) | `t16-vertical` (done) | squash of claude/feat-t16-685050 (91f1b4b) | tasks/T16-vertical-layout.md | **merged** 2026-11-17 | Plus teleport (#36), 0.8× on m1 (#37), compact music (#38). Not verified by eye |
+| T16 Vertical layout (M2 wave 2) | `t16-vertical` (done) | squash of claude/feat-t16-685050 (91f1b4b) | tasks/T16-vertical-layout.md | **merged** 2026-11-17 | Plus teleport (#36), 0.8Ã— on m1 (#37), compact music (#38). Not verified by eye |
 | Lead fixes after wave 2 | Lead + `t16-vertical` | main 336a9cc (search beside the expanded dock), f579ab8 (teleport decides the mode first) | | **merged, verified by Jason** | Both bugs from Jason's first run fixed and checked live |
-| T17 Drag and menu (M2 wave 3) | starting | own worktree | tasks/T17-drag-menu.md | **in progress** | Drag to place (Fixed), Auto placement menu, reduced motion |
+| T17 Drag and menu (M2 wave 3) | `t17-drag` (done) | squash of claude/feat-t17-13b695 (cf33906) as 1dd3c15 | tasks/T17-drag-menu.md | **merged** 2026-11-18 | 112 + 256 tests. Drag overlay lives only during a drag. Not verified by eye: drag feel, overlay placement on both monitors, Auto placement, reduced motion |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
@@ -51,10 +51,10 @@ Only the Lead edits this file. Updated: 2026-11-17
 | (untagged) main 6796360, release, **takeover ON** | 2026-11-17 | T08: second taskbar, 300 ms collapse, darker dock, softer rim | Both monitors: no taskbar (log: secondary taskbars hidden=1; re-hide summaries, nothing skipped); new look and collapse approved by Jason ("Looks great") |
 | (untagged) main 3522e86, release, **takeover ON** | 2026-11-17 | Device test with Jason | Main monitor: taskbar never appeared (bottom edge, Win key); Codex, Spotify, VS Code maximized gave the pill; YouTube fullscreen hid the dock and pill; all four status clicks opened the right place; quit restored auto-hide. Log re-hid the tray about every 5 s during the flyout clicks, not seen by Jason. **Other monitor: taskbar still visible** (T08) |
 | (untagged) main 3522e86, release, no-takeover | 2026-11-17 | M1 + T07 hardening | 5 min idle: **105.4 MB**, **0.000% CPU**; Backdrop glass; dock ready 114 ms (deadline 5 s, takeover kept); Alt+Space registered; taskbar untouched. Takeover-on NOT tested |
-| (untagged) main 5aaece8, release, no-takeover | 2026-11-17 | All of M1 (T01–T06) integrated | 10 min idle: **108.6 MB** private WS across 8 processes, **0.000% CPU**/60 s; glass Backdrop (real blur); dock shown 117 ms after launch; hotkey Alt+Space registered; 223-app index in 600 ms; taskbar untouched. Takeover-on NOT tested |
+| (untagged) main 5aaece8, release, no-takeover | 2026-11-17 | All of M1 (T01â€“T06) integrated | 10 min idle: **108.6 MB** private WS across 8 processes, **0.000% CPU**/60 s; glass Backdrop (real blur); dock shown 117 ms after launch; hotkey Alt+Space registered; 223-app index in 600 ms; taskbar untouched. Takeover-on NOT tested |
 
 ## Overnight run (2026-11-17)
-The advisor is gpt-6-astra via Codex CLI (read-only); questions and answers go in the Lead's scratchpad. Rules: DECISIONS #22. Plan: merge T02 → start T03/T05/T06 → review and merge each → start T04 → review and merge → integrated no-takeover build plus backdrop RAM/CPU → morning report.
+The advisor is gpt-6-astra via Codex CLI (read-only); questions and answers go in the Lead's scratchpad. Rules: DECISIONS #22. Plan: merge T02 â†’ start T03/T05/T06 â†’ review and merge each â†’ start T04 â†’ review and merge â†’ integrated no-takeover build plus backdrop RAM/CPU â†’ morning report.
 
 ## Blocked on Jason
-- **Read tasks/MORNING-2026-11-17.md first.** Takeover-on device test (gate W), startup-failure test, Lock, the start-at-sign-in toggle, the 60 fps recording, resetting runs.log, and confirming the advisor's decisions #23–#26.
+- **Read tasks/MORNING-2026-11-17.md first.** Takeover-on device test (gate W), startup-failure test, Lock, the start-at-sign-in toggle, the 60 fps recording, resetting runs.log, and confirming the advisor's decisions #23â€“#26.
