@@ -1,4 +1,4 @@
-﻿# Status: Driftbar
+# Status: Driftbar
 
 Only the Lead edits this file. Updated: 2026-11-17
 
@@ -43,7 +43,8 @@ Only the Lead edits this file. Updated: 2026-11-17
 | T15 Placement (M2 wave 2) | `t15-placement` (done) | squash of claude/feat-t15-f7ca9f (8ee7072) | tasks/T15-placement.md | **merged** 2026-11-17 | Idle 99 MB; m1 pair 122 MB. Gaps listed in handoff. Not verified: choices by eye |
 | T16 Vertical layout (M2 wave 2) | `t16-vertical` (done) | squash of claude/feat-t16-685050 (91f1b4b) | tasks/T16-vertical-layout.md | **merged** 2026-11-17 | Plus teleport (#36), 0.8Ã— on m1 (#37), compact music (#38). Not verified by eye |
 | Lead fixes after wave 2 | Lead + `t16-vertical` | main 336a9cc (search beside the expanded dock), f579ab8 (teleport decides the mode first) | | **merged, verified by Jason** | Both bugs from Jason's first run fixed and checked live |
-| T17 Drag and menu (M2 wave 3) | `t17-drag` (done) | squash of claude/feat-t17-13b695 (cf33906) as 1dd3c15 | tasks/T17-drag-menu.md | **merged** 2026-11-18 | 112 + 256 tests. Drag overlay lives only during a drag. Not verified by eye: drag feel, overlay placement on both monitors, Auto placement, reduced motion |
+| T17 Drag and menu (M2 wave 3) | `t17-drag` (done) | squash of claude/feat-t17-13b695 (cf33906) as 1dd3c15 | tasks/T17-drag-menu.md | **merged** 2026-11-18 | 112 + 256 tests. Drag overlay lives only during a drag. Jason tried it: drag and Auto placement work; outlines to be replaced by T18 |
+| T18 Magnetic drag (M2 follow-up) | starting | own worktree | tasks/T18-magnetic-drag.md | **in progress** | Jason after T17: no outlines; the dock follows the pointer and glides into a spot when close (DECISIONS #39) |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
