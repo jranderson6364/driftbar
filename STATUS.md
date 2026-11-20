@@ -29,8 +29,8 @@ Runs alongside M2 hardening: the spec and the slice touch no file T19 owns. Wave
 | Phase | Gate met | Date |
 |---|---|---|
 | S Spec | Yes, approved by Jason (DECISIONS #40) | 2026-11-19 |
-| K Style board (glances, usage mark on the Claude/Codex icons) | | |
-| V Slice (AI usage sources, Google sign-in that stays, one real event + task) | | |
+| K Style board (glances, usage mark on the Claude/Codex icons) | Yes: Jason picked usage B, event D, task B (DECISIONS #41, STYLE "Glances") | 2026-11-19 |
+| V Slice (AI usage sources, Google sign-in that stays, one real event + task) | Step 1 (T21): Codex readable from local logs (probe run, 81% / 97% left); Claude via an opt-in status-line tee, **waiting on Jason's one-line opt-in**; neither checked against the apps yet. Steps 2–3 (Google sign-in, one real event + task) not started | |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
@@ -55,8 +55,8 @@ Runs alongside M2 hardening: the spec and the slice touch no file T19 owns. Wave
 | T17 Drag and menu (M2 wave 3) | `t17-drag` (done) | squash of claude/feat-t17-13b695 (cf33906) as 1dd3c15 | tasks/T17-drag-menu.md | **merged** 2026-11-18 | 112 + 256 tests. Drag overlay lives only during a drag. Jason tried it: drag and Auto placement work; outlines to be replaced by T18 |
 | T18 Magnetic drag (M2 follow-up) | `t18-magnetic-drag` (done) | squash of claude/feat-t18-dba34c (521a277) as 02f9748 | tasks/T18-magnetic-drag.md | **merged** 2026-11-18 | 112 + 263 tests. Overlay removed. **Drag feel approved by Jason** (plus a 1 s hold before the shrink after a drop, fd9389d). Gaps in handoff |
 | T19 Harden M2 (phase H) | `t19-harden-milestone-2` (done) | squash of claude/festive-boyd-c00908 (43dd1d8) as e25e332 | tasks/T19-harden-m2.md | **merged** 2026-11-19 | Fresh review 2026-11-19: no blockers; one cheap drag-loop hardening plus six known gaps |
-| T20 Glance style board (M3 K) | `t20-glance-board` | own worktree | tasks/T20-glance-board.md | **started** 2026-11-19 | Design only: usage mark, next event, one task; Jason picks |
-| T21 AI usage spike (M3 V step 1) | `t21-ai-usage` | own worktree | tasks/T21-ai-usage-spike.md | **started** 2026-11-19 | Read-only probes of Claude and Codex usage sources; no app code |
+| T20 Glance style board (M3 K) | `t20-glance-board` | claude/feat-t20-019501 (c4778f8), not merged | tasks/T20-glance-board.md | **done** | Jason picked B / D / B; written into STYLE.md |
+| T21 AI usage spike (M3 V step 1) | `t21-ai-usage` (done) | claude/feat-t21-a4f4aa (b2af3cb), not merged | tasks/T21-ai-usage-spike.md | **done** | Codex: rollout logs via `state_5.sqlite`. Claude: status-line tee (opt-in pending). Open questions 1–4 in tasks/handoff/T21.md |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
