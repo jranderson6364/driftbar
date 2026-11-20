@@ -22,7 +22,7 @@ Only the Lead edits this file. Updated: 2026-11-19
 | K Style board (vertical dock) | Yes: Jason picked B Split (DECISIONS #34) | 2026-11-17 |
 | V Slice (borderless capture, glide, vertical capsule) | Yes: capture (T10), glide incl. monitor crossing (T12) and B's two-capsule split (T13) passed; glide and split approved by Jason by eye | 2026-11-17 |
 | W Waves (T14 → T15/T16 → T17) | All waves merged; T18 magnetic drag approved by Jason by eye (2026-11-19). Left for gate W: reduced motion by eye (optional) | |
-| H Harden | Fresh review done (no blockers); T19 merged (e25e332). Takeover-on idle on the e25e332 + 0a54a54 build: 0.14% of one core, 132 MB private working set over 8 processes (under 150; above the old 99–122 band). Left: Jason checks the taller side search panel (0a54a54) and the edge hysteresis by eye | |
+| H Harden | Fresh review done (no blockers); T19 merged (e25e332). Takeover-on idle on the e25e332 + 0a54a54 build: 0.14% of one core, 132 MB private working set over 8 processes (under 150; above the old 99–122 band). Side search panel approved by Jason by eye (2026-11-19). Left: the drag edge hysteresis by eye, next time both monitors are connected | |
 
 ## Milestone 3 (glances, docs/SPEC-M3.md)
 Runs alongside M2 hardening: the spec and the slice touch no file T19 owns. Waves wait for T19 to merge (they need `+page.svelte`, `tokens.css`).
