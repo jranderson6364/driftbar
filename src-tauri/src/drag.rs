@@ -36,11 +36,24 @@ use crate::config::{MonitorPlacement, PlacementMode};
 use crate::dock_state::{Orientation, Placement, SPOTS, Spot};
 use crate::glide::{Point, Rect};
 use crate::windows::Monitor;
+use std::time::{Duration, Instant};
 
 /// The snap radius (logical px): a virtual dock this close to a spot's rest position snaps into it (DECISIONS #39).
 pub const SNAP: f64 = 120.0;
 /// The release radius (logical px, larger than [`SNAP`] for hysteresis): a held dock pulled further lets go.
 pub const RELEASE: f64 = 180.0;
+/// Monitor-boundary hysteresis (T19): the pointer must be this far (logical px of the new monitor) outside the dock's
+/// monitor, or on the new monitor for [`CROSS_DWELL`], before the cross-monitor teleport. A pointer jittering across
+/// the shared edge never re-teleports.
+pub const CROSS_PX: f64 = 24.0;
+/// See [`CROSS_PX`].
+pub const CROSS_DWELL: Duration = Duration::from_millis(150);
+/// A drag that somehow never ends (a lost button-up) is cancelled after this.
+pub const MAX_DRAG: Duration = Duration::from_secs(60);
+/// The drag thread's sleep when nothing moves (instead of a `DwmFlush`).
+pub const IDLE_SLEEP: Duration = Duration::from_millis(8);
+/// After a right-button cancel the drag stays on until the button is up, at most this long ([`wait_for_release`]).
+pub const RIGHT_WAIT: Duration = Duration::from_secs(30);
 
 /// The monitor under `(x, y)` (physical screen px), else the nearest one (a point in a gap between monitors).
 pub fn monitor_at(monitors: &[Monitor], x: f64, y: f64) -> Option<&Monitor> {
@@ -95,15 +108,30 @@ pub fn nearest(cands: &[Candidate], pointer: Point, grab: Point, bounds: &Rect) 
     cands.iter().map(|c| (c.spot, pull(c, pointer, grab, bounds))).min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// The magnet's state: the monitor the dock is on (or heading to), and the spot it holds (None: following).
+/// The magnet's state: the monitor the dock is on (or heading to), the spot it holds (None: following), and a
+/// crossing not yet confirmed (the other monitor's id and when the pointer was first seen there; [`CROSS_PX`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Magnet {
     pub monitor: String,
     pub held: Option<Spot>,
+    pub crossing: Option<(String, Instant)>,
 }
 
-/// What one frame sees: the pointer, its monitor (id, bounds, scale), whether the dock's last move has settled, and
-/// the allowed spots there.
+impl Magnet {
+    pub fn new(monitor: impl Into<String>, held: Option<Spot>) -> Self {
+        Magnet { monitor: monitor.into(), held, crossing: None }
+    }
+}
+
+/// How far `p` is outside `r` (0 inside), physical px.
+pub fn outside(r: &Rect, p: Point) -> f64 {
+    let dx = (r.x - p.0).max(p.0 - r.right()).max(0.0);
+    let dy = (r.y - p.1).max(p.1 - r.bottom()).max(0.0);
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// What one frame sees: the pointer, its monitor (id, bounds, scale), whether the dock's last move has settled, the
+/// allowed spots there, every monitor's bounds (for the crossing hysteresis) and the frame's time.
 #[derive(Debug, Clone)]
 pub struct Facts {
     pub pointer: Point,
@@ -113,6 +141,22 @@ pub struct Facts {
     pub scale: f64,
     pub settled: bool,
     pub cands: Vec<Candidate>,
+    pub monitors: Vec<(String, Rect)>,
+    pub now: Instant,
+}
+
+/// The pointer is on another monitor than the magnet's and far enough past the edge ([`CROSS_PX`] at the new
+/// monitor's scale), or there long enough ([`CROSS_DWELL`]), to teleport. A magnet monitor that no longer exists (a
+/// display change) confirms at once.
+pub fn crossing_confirmed(m: &Magnet, f: &Facts) -> bool {
+    if f.monitor == m.monitor {
+        return false;
+    }
+    let Some((_, from)) = f.monitors.iter().find(|(id, _)| *id == m.monitor) else { return true };
+    if outside(from, f.pointer) >= CROSS_PX * f.scale {
+        return true;
+    }
+    matches!(&m.crossing, Some((id, since)) if *id == f.monitor && f.now.saturating_duration_since(*since) >= CROSS_DWELL)
 }
 
 /// What the magnet does this frame.
@@ -134,6 +178,10 @@ pub enum Step {
 pub fn decide(m: &Magnet, f: &Facts) -> Step {
     let near = || nearest(&f.cands, f.pointer, f.grab, &f.bounds);
     if f.monitor != m.monitor {
+        // Just over the edge: the dock waits where it is (it never follows into another monitor's DPI).
+        if !crossing_confirmed(m, f) {
+            return Step::Stay;
+        }
         return near().map_or(Step::Stay, |(s, _)| Step::Teleport(s));
     }
     match m.held {
@@ -151,12 +199,22 @@ pub fn decide(m: &Magnet, f: &Facts) -> Step {
 }
 
 /// The magnet after `step` (on the pointer's monitor `f.monitor`).
+/// A pending crossing starts when the pointer is first seen on another monitor, and ends when it comes back or the
+/// dock teleports.
 pub fn after(m: &Magnet, step: Step, f: &Facts) -> Magnet {
+    let crossing = if f.monitor == m.monitor {
+        None
+    } else {
+        match &m.crossing {
+            Some((id, since)) if *id == f.monitor => Some((id.clone(), *since)),
+            _ => Some((f.monitor.clone(), f.now)),
+        }
+    };
     match step {
-        Step::Follow | Step::Stay => m.clone(),
-        Step::Release => Magnet { monitor: m.monitor.clone(), held: None },
-        Step::Snap(s) => Magnet { monitor: m.monitor.clone(), held: Some(s) },
-        Step::Teleport(s) => Magnet { monitor: f.monitor.clone(), held: Some(s) },
+        Step::Follow | Step::Stay => Magnet { crossing, ..m.clone() },
+        Step::Release => Magnet { monitor: m.monitor.clone(), held: None, crossing },
+        Step::Snap(s) => Magnet { monitor: m.monitor.clone(), held: Some(s), crossing },
+        Step::Teleport(s) => Magnet::new(f.monitor.clone(), Some(s)),
     }
 }
 
@@ -176,6 +234,36 @@ pub fn poll_end(left_down: bool, right_down: bool, esc_down: bool) -> Option<End
     } else {
         None
     }
+}
+
+/// What the drag thread does this poll (T19, pure). The end (the buttons, then [`MAX_DRAG`]) is decided *before* any
+/// `DwmFlush`, so a flush that blocks can never hide the cap; with nothing to post it sleeps ([`IDLE_SLEEP`]) instead
+/// of flushing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    End(End),
+    /// Post a frame (unless one is in flight), then pace on the composition clock (`DwmFlush`).
+    Frame,
+    /// Nothing moves: sleep, no flush.
+    Idle,
+}
+
+pub fn pace(elapsed: Duration, end: Option<End>, wants_frame: bool) -> Pace {
+    if let Some(e) = end {
+        return Pace::End(e);
+    }
+    if elapsed > MAX_DRAG {
+        return Pace::End(End::Cancel);
+    }
+    if wants_frame { Pace::Frame } else { Pace::Idle }
+}
+
+/// After a cancel the drag stays on (the page swallows `contextmenu` while it does, and for a short quiet time after)
+/// until the right button is up, so a long right press never opens the dock menu on release (T17 gap 6).
+/// `total` is the drag's age: the wait also stops at [`MAX_DRAG`] + 3 s, so the whole drag stays inside the page's
+/// 65 s insurance timer (`DRAG_STUCK_MS` in `+page.svelte`), which would otherwise stop swallowing first.
+pub fn wait_for_release(end: End, secondary_down: bool, waited: Duration, total: Duration) -> bool {
+    end == End::Cancel && secondary_down && waited < RIGHT_WAIT && total < MAX_DRAG + Duration::from_secs(3)
 }
 
 /// How the drag ends: where the dock goes, and whether that spot is saved as Fixed for its monitor.
@@ -269,7 +357,6 @@ mod win {
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
-    use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter};
     use win32::Win32::Foundation::POINT;
     use win32::Win32::Graphics::Dwm::DwmFlush;
@@ -279,8 +366,9 @@ mod win {
     static DRAGGING: AtomicBool = AtomicBool::new(false);
     /// The latest cursor position the drag thread read; the main thread's frame reads it (never a stale one).
     static POINTER: Mutex<Option<Point>> = Mutex::new(None);
-    /// A drag that somehow never ends (a lost button-up) is cancelled after this.
-    const MAX_DRAG: Duration = Duration::from_secs(60);
+    /// The magnet waits on an unconfirmed crossing (main thread sets it): keep posting frames while the pointer is
+    /// still, so the [`CROSS_DWELL`] can confirm it.
+    static CROSSING: AtomicBool = AtomicBool::new(false);
     /// How long the drag thread waits for the main thread's end (the save) before clearing the drag flag anyway.
     const END_WAIT: Duration = Duration::from_secs(2);
 
@@ -370,30 +458,40 @@ mod win {
         let mut posted = p0;
         let mut last = Instant::now();
         let end = loop {
-            // One poll per composition frame (120 Hz on m0), like the glide's pacing; a sleep if DwmFlush returns early.
-            let ok = unsafe { DwmFlush() }.is_ok();
-            let dt = last.elapsed().as_secs_f64() * 1000.0;
-            if !ok || dt < 4.0 {
-                std::thread::sleep(Duration::from_micros(((16.67 - dt).max(0.0) * 1000.0) as u64));
-            }
-            last = Instant::now();
             let Some(p) = cursor() else { break End::Cancel }; // the secure desktop: no cursor
             set_pointer(p);
-            if let Some(e) = poll_end(key(primary), key(secondary), key(VK_ESCAPE.0)) {
-                break e;
-            }
-            if t0.elapsed() > MAX_DRAG {
-                log("drag: ERROR ran over 60 s; cancelling");
-                break End::Cancel;
-            }
             // Nothing ticks while the pointer is still and the dock has settled.
-            if (p != posted || crate::glide::drag_needs_frames()) && !pending.swap(true, Ordering::SeqCst) {
-                posted = p;
-                let (a, pnd) = (app.clone(), pending.clone());
-                let _ = app.run_on_main_thread(move || {
-                    tick_on_main(&a);
-                    pnd.store(false, Ordering::SeqCst);
-                });
+            let wants = p != posted || crate::glide::drag_needs_frames() || CROSSING.load(Ordering::SeqCst);
+            // The end and the 60 s cap come first: never behind a DwmFlush.
+            match pace(t0.elapsed(), poll_end(key(primary), key(secondary), key(VK_ESCAPE.0)), wants) {
+                Pace::End(e) => {
+                    if t0.elapsed() > MAX_DRAG {
+                        log("drag: ERROR ran over 60 s; cancelling");
+                    }
+                    break e;
+                }
+                Pace::Idle => {
+                    std::thread::sleep(IDLE_SLEEP);
+                    last = Instant::now();
+                }
+                Pace::Frame => {
+                    if !pending.swap(true, Ordering::SeqCst) {
+                        posted = p;
+                        let (a, pnd) = (app.clone(), pending.clone());
+                        let _ = app.run_on_main_thread(move || {
+                            tick_on_main(&a);
+                            pnd.store(false, Ordering::SeqCst);
+                        });
+                    }
+                    // One poll per composition frame (120 Hz on m0), like the glide's pacing; a sleep if DwmFlush
+                    // returns early.
+                    let ok = unsafe { DwmFlush() }.is_ok();
+                    let dt = last.elapsed().as_secs_f64() * 1000.0;
+                    if !ok || dt < 4.0 {
+                        std::thread::sleep(Duration::from_micros(((16.67 - dt).max(0.0) * 1000.0) as u64));
+                    }
+                    last = Instant::now();
+                }
             }
         };
         // The end runs on the main thread; wait for it, so the Fixed save lands before automatic placement resumes.
@@ -404,6 +502,13 @@ mod win {
             let _ = tx.send(dropped);
         });
         guard.dropped = rx.recv_timeout(END_WAIT).unwrap_or(false);
+        // A right-button cancel: the dock is already on its way home; the drag (and the page's swallowing of
+        // `contextmenu`) ends only once the button is up.
+        let w0 = Instant::now();
+        while wait_for_release(end, key(secondary), w0.elapsed(), t0.elapsed()) {
+            std::thread::sleep(IDLE_SLEEP);
+        }
+        CROSSING.store(false, Ordering::SeqCst);
         drop(guard);
     }
 
@@ -414,7 +519,7 @@ mod win {
         };
         let plan = plan(crate::glide::animations_on());
         log(&format!("drag: held at {} {} (grab {:.2},{:.2}){}", home.monitor, home.spot.name(), grab.0, grab.1, if plan.instant { "; reduced motion: snaps are instant" } else { "" }));
-        let magnet = Magnet { monitor: home.monitor.clone(), held: Some(home.spot) };
+        let magnet = Magnet::new(home.monitor.clone(), Some(home.spot));
         SESSION.with(|s| *s.borrow_mut() = Some(Session { magnet, grab, home, plan }));
     }
 
@@ -444,6 +549,7 @@ mod win {
             }
         }
         let next = after(&magnet, step, &f);
+        CROSSING.store(next.crossing.is_some(), Ordering::SeqCst);
         SESSION.with(|s| {
             if let Some(s) = s.borrow_mut().as_mut() {
                 s.magnet = next;
@@ -508,7 +614,12 @@ mod tests {
     }
 
     fn facts(m: &Monitor, p: Point, grab: Point, settled: bool) -> Facts {
-        Facts { pointer: p, grab, monitor: m.id.clone(), bounds: m.bounds, scale: m.scale, settled, cands: cands(m) }
+        facts_at(m, p, grab, settled, Instant::now())
+    }
+
+    fn facts_at(m: &Monitor, p: Point, grab: Point, settled: bool, now: Instant) -> Facts {
+        let monitors = [m0(), m1()].iter().map(|m| (m.id.clone(), m.bounds)).collect();
+        Facts { pointer: p, grab, monitor: m.id.clone(), bounds: m.bounds, scale: m.scale, settled, cands: cands(m), monitors, now }
     }
 
     fn at(m: &Monitor, fx: f64, fy: f64) -> Point {
@@ -547,8 +658,8 @@ mod tests {
             let s = m.scale;
             let bm = rest_of(&m, Spot::BottomMiddle);
             // The grab at the dock's centre: the virtual dock's centre is the pointer (away from the edges).
-            let held = Magnet { monitor: m.id.clone(), held: Some(Spot::BottomMiddle) };
-            let free = Magnet { monitor: m.id.clone(), held: None };
+            let held = Magnet::new(m.id.clone(), Some(Spot::BottomMiddle));
+            let free = Magnet::new(m.id.clone(), None);
             let up = |d: f64| (bm.rest.0, bm.rest.1 - d * s);
             assert_eq!(decide(&held, &facts(&m, up(150.0), MID, true)), Step::Stay, "{}: inside the release radius", m.id);
             assert_eq!(decide(&held, &facts(&m, up(200.0), MID, true)), Step::Release, "{}: past it", m.id);
@@ -569,7 +680,7 @@ mod tests {
     #[test]
     fn the_magnet_reaches_spots_of_the_other_orientation() {
         for m in [m0(), m1()] {
-            let free = Magnet { monitor: m.id.clone(), held: None };
+            let free = Magnet::new(m.id.clone(), None);
             // A horizontal dock held near its left end, pointer at the left edge, mid-height.
             let lm = rest_of(&m, Spot::LeftMiddle);
             let p = (m.bounds.x + 20.0, lm.rest.1);
@@ -607,12 +718,12 @@ mod tests {
         ];
         for m in [m0(), m1()] {
             let home = Placement::new(m.id.clone(), Spot::BottomMiddle);
-            let free = Magnet { monitor: m.id.clone(), held: None };
+            let free = Magnet::new(m.id.clone(), None);
             for (fx, fy, want) in near {
                 let f = facts(&m, at(&m, fx, fy), MID, true);
                 assert_eq!(finish(End::Drop, &free, Some(&f), &home), Finish { to: Placement::new(m.id.clone(), want), save: true }, "{} at ({fx}, {fy})", m.id);
             }
-            let held = Magnet { monitor: m.id.clone(), held: Some(Spot::TopRight) };
+            let held = Magnet::new(m.id.clone(), Some(Spot::TopRight));
             let f = facts(&m, at(&m, 0.5, 0.5), MID, true);
             assert_eq!(finish(End::Drop, &held, Some(&f), &home), Finish { to: Placement::new(m.id.clone(), Spot::TopRight), save: true }, "held: stays");
         }
@@ -622,33 +733,107 @@ mod tests {
     /// the teleport lands there too.
     #[test]
     fn crossing_monitors_teleports_to_the_nearest_spot_there() {
-        let on_m0 = Magnet { monitor: "m0".into(), held: None };
+        let on_m0 = Magnet::new("m0", None);
         // Crossing from m0 into m1 near its right edge, low: m1's bottom right.
-        let f = facts(&m1(), (-10.0, 1300.0), MID, true);
+        // (Past the crossing hysteresis: 24 logical px at m1's 175% is 42 physical px.)
+        let f = facts(&m1(), (-60.0, 1300.0), MID, true);
         assert_eq!(decide(&on_m0, &f), Step::Teleport(Spot::BottomRight));
-        assert_eq!(after(&on_m0, Step::Teleport(Spot::BottomRight), &f), Magnet { monitor: "m1".into(), held: Some(Spot::BottomRight) });
+        assert_eq!(after(&on_m0, Step::Teleport(Spot::BottomRight), &f), Magnet::new("m1", Some(Spot::BottomRight)));
         // Mid-height: m1's right side (the pair fits there).
-        let f = facts(&m1(), (-10.0, 465.0), MID, false);
+        let f = facts(&m1(), (-60.0, 465.0), MID, false);
         assert_eq!(decide(&on_m0, &f), Step::Teleport(Spot::RightMiddle), "even mid-glide: the pointer's monitor wins");
         // Back from m1 into m0 near its top-left corner.
-        let on_m1 = Magnet { monitor: "m1".into(), held: Some(Spot::RightMiddle) };
-        let f = facts(&m0(), (5.0, 20.0), MID, true);
+        let on_m1 = Magnet::new("m1", Some(Spot::RightMiddle));
+        let f = facts(&m0(), (30.0, 20.0), MID, true);
         assert_eq!(decide(&on_m1, &f), Step::Teleport(Spot::TopLeft));
         // Dropped on m1 before the frame that teleports: m1's nearest spot, saved for m1.
         let home = Placement::new("m0", Spot::BottomMiddle);
         let f = facts(&m1(), (-10.0, 1300.0), MID, true);
-        assert_eq!(finish(End::Drop, &Magnet { monitor: "m0".into(), held: Some(Spot::BottomMiddle) }, Some(&f), &home), Finish { to: Placement::new("m1", Spot::BottomRight), save: true });
+        assert_eq!(finish(End::Drop, &Magnet::new("m0", Some(Spot::BottomMiddle)), Some(&f), &home), Finish { to: Placement::new("m1", Spot::BottomRight), save: true });
+    }
+
+    /// T19 (T18 gap 1): a pointer jittering across the m0/m1 edge never teleports. It must go 24 logical px past the
+    /// edge, or stay on the other monitor for 150 ms.
+    #[test]
+    fn a_pointer_jittering_on_the_monitor_edge_does_not_teleport() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut mag = Magnet::new("m0", Some(Spot::BottomMiddle));
+        // In and out across x = 0 every 20 ms for 300 ms: never more than 30 physical px into m1 (< 42 = 24 x 1.75).
+        for i in 0..15u64 {
+            let f = if i % 2 == 0 { facts_at(&m1(), (-30.0, 900.0), MID, true, ms(i * 20)) } else { facts_at(&m0(), (10.0, 900.0), MID, true, ms(i * 20)) };
+            let step = decide(&mag, &f);
+            assert!(!matches!(step, Step::Teleport(_)), "frame {i}: {step:?}");
+            mag = after(&mag, step, &f);
+        }
+        assert_eq!(mag.monitor, "m0");
+        // Just over the edge and staying: a pending crossing (the dock waits), then the teleport at 150 ms.
+        let mut mag = Magnet::new("m0", Some(Spot::BottomMiddle));
+        let f = facts_at(&m1(), (-10.0, 1000.0), MID, true, ms(0));
+        assert_eq!(decide(&mag, &f), Step::Stay);
+        mag = after(&mag, Step::Stay, &f);
+        assert_eq!(mag.crossing.as_ref().map(|c| c.0.as_str()), Some("m1"), "the crossing is pending");
+        let f = facts_at(&m1(), (-10.0, 1000.0), MID, true, ms(140));
+        assert_eq!(decide(&mag, &f), Step::Stay, "140 ms: not yet");
+        mag = after(&mag, Step::Stay, &f);
+        let f = facts_at(&m1(), (-10.0, 1000.0), MID, true, ms(150));
+        assert_eq!(decide(&mag, &f), Step::Teleport(Spot::RightMiddle), "150 ms on m1");
+        // Coming back resets the dwell.
+        let mut mag = Magnet::new("m0", None);
+        mag = after(&mag, Step::Stay, &facts_at(&m1(), (-10.0, 1000.0), MID, true, ms(0)));
+        mag = after(&mag, Step::Follow, &facts_at(&m0(), (10.0, 1000.0), MID, true, ms(100)));
+        assert_eq!(mag.crossing, None);
+        assert_eq!(decide(&mag, &facts_at(&m1(), (-10.0, 1000.0), MID, true, ms(160))), Step::Stay, "a fresh crossing");
+        // Far enough past the edge: at once, on either monitor's scale.
+        assert_eq!(decide(&Magnet::new("m0", None), &facts_at(&m1(), (-43.0, 1000.0), MID, true, ms(0))), Step::Teleport(Spot::RightMiddle));
+        assert_eq!(decide(&Magnet::new("m1", None), &facts_at(&m0(), (25.0, 20.0), MID, true, ms(0))), Step::Teleport(Spot::TopLeft));
+        // The dock's monitor is gone (a display change): no wait.
+        let gone = Magnet::new("m9", None);
+        assert!(matches!(decide(&gone, &facts_at(&m0(), (5.0, 20.0), MID, true, ms(0))), Step::Teleport(_)));
+    }
+
+    /// T19 review fix: the drag thread decides the end (buttons, then the 60 s cap) before any DwmFlush, and with
+    /// nothing to post it sleeps instead of flushing.
+    #[test]
+    fn the_drag_loop_ends_before_flushing_and_idles_without_a_flush() {
+        let s = Duration::from_secs(1);
+        assert_eq!(pace(s, None, true), Pace::Frame);
+        assert_eq!(pace(s, None, false), Pace::Idle, "a still pointer and a settled dock: no flush");
+        assert_eq!(pace(s, Some(End::Drop), true), Pace::End(End::Drop));
+        assert_eq!(pace(s, Some(End::Cancel), false), Pace::End(End::Cancel));
+        let over = MAX_DRAG + Duration::from_millis(1);
+        assert_eq!(pace(over, None, true), Pace::End(End::Cancel), "the cap even while frames are wanted");
+        assert_eq!(pace(over, None, false), Pace::End(End::Cancel), "and while idle");
+        assert_eq!(pace(over, Some(End::Drop), false), Pace::End(End::Drop), "a real button-up still wins");
+        assert!(IDLE_SLEEP >= Duration::from_millis(4) && IDLE_SLEEP <= Duration::from_millis(16));
+    }
+
+    /// T19 (T17 gap 6): after a right-button cancel the drag lasts until the button is up, however long the press,
+    /// so the page's `contextmenu` (fired on button up) lands while it still swallows it.
+    #[test]
+    fn a_long_right_press_cancel_holds_the_drag_until_the_button_is_up() {
+        let age = Duration::from_secs(4);
+        assert!(wait_for_release(End::Cancel, true, Duration::from_millis(0), age));
+        assert!(wait_for_release(End::Cancel, true, Duration::from_secs(5), age), "a 5 s press");
+        assert!(!wait_for_release(End::Cancel, false, Duration::from_millis(10), age), "released");
+        assert!(!wait_for_release(End::Drop, true, Duration::from_millis(10), age), "a drop never waits");
+        assert!(!wait_for_release(End::Cancel, true, RIGHT_WAIT, age), "capped");
+        // Never past the page's 65 s insurance timer (DRAG_STUCK_MS): a cancel late in a long drag stops at 63 s.
+        assert!(wait_for_release(End::Cancel, true, Duration::from_secs(1), Duration::from_secs(62)));
+        assert!(!wait_for_release(End::Cancel, true, Duration::from_secs(1), MAX_DRAG + Duration::from_secs(3)));
+        let page: &str = include_str!("../../src/routes/+page.svelte");
+        assert!(page.contains("DRAG_STUCK_MS = 65_000"), "the page's timer this cap is sized against");
     }
 
     #[test]
     fn cancel_returns_home_and_saves_nothing() {
         let home = Placement::new("m0", Spot::BottomMiddle);
-        for magnet in [Magnet { monitor: "m1".into(), held: Some(Spot::TopRight) }, Magnet { monitor: "m0".into(), held: None }] {
+        for magnet in [Magnet::new("m1", Some(Spot::TopRight)), Magnet::new("m0", None)] {
             let f = facts(&m0(), (300.0, 300.0), MID, true);
             assert_eq!(finish(End::Cancel, &magnet, Some(&f), &home), Finish { to: home.clone(), save: false });
         }
         // No cursor (the secure desktop) or no monitors: also home, unsaved.
-        assert_eq!(finish(End::Drop, &Magnet { monitor: "m0".into(), held: None }, None, &home), Finish { to: home, save: false });
+        assert_eq!(finish(End::Drop, &Magnet::new("m0", None), None, &home), Finish { to: home, save: false });
     }
 
     #[test]

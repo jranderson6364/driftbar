@@ -1158,7 +1158,8 @@ mod win {
                     crate::drag::Candidate { spot, rest: (b.cx(), b.cy()), size: (b.w, b.h) }
                 })
                 .collect();
-            Some(crate::drag::Facts { pointer: p, grab, monitor: m.id, bounds: m.bounds, scale: m.scale, settled: e.glide.is_none(), cands })
+            let monitors = e.monitors.iter().map(|m| (m.id.clone(), m.bounds)).collect();
+            Some(crate::drag::Facts { pointer: p, grab, monitor: m.id, bounds: m.bounds, scale: m.scale, settled: e.glide.is_none(), cands, monitors, now: Instant::now() })
         })
         .flatten()
     }

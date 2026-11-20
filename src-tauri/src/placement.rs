@@ -18,8 +18,8 @@
 //! dock's monitor nothing is sent and nothing waits on a deadline.
 //!
 //! # Timings
-//! `--t-place-cooldown` and `--t-monitor-follow` are not in `tokens.css` (the backend can't read CSS anyway), so they
-//! are the constants [`COOLDOWN`] and [`FOLLOW_DWELL`] (handoff request).
+//! The backend can't read CSS, so the timings are the constants [`COOLDOWN`] and [`FOLLOW_DWELL`]. `tokens.css`
+//! mirrors them as `--t-place-cooldown` and `--t-monitor-follow`, and a test keeps the two equal (T19).
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use crate::config::{PlacementConfig, PlacementMode};
@@ -36,6 +36,9 @@ pub const DEBOUNCE: Duration = Duration::from_millis(300);
 pub const COOLDOWN: Duration = Duration::from_millis(3000);
 /// The pointer stays on another monitor this long before the dock follows (`--t-monitor-follow`, SPEC-M2 #1).
 pub const FOLLOW_DWELL: Duration = Duration::from_millis(1500);
+/// Under a continuous stream of window events the debounce still evaluates this long after the stream's first event
+/// (T19, T15 gap 1). The cooldown still applies.
+pub const MAX_WAIT: Duration = Duration::from_millis(2000);
 /// The full horizontal dock (logical px) used for the spot areas until a real width has been seen at rest.
 pub const DOCK_SIZE: (f64, f64) = (760.0, 56.0);
 
@@ -238,6 +241,12 @@ pub fn choose(m: &Monitor, scores: &[f32; 8], current: Option<Spot>, fixed: Opti
     }
 }
 
+/// The dock's capsules plus the never-move margin (8 px): the pointer inside counts as over the dock.
+pub fn near_dock(c: &Rect) -> Rect {
+    let m = 8.0;
+    Rect::new(c.x - m, c.y - m, c.w + 2.0 * m, c.h + 2.0 * m)
+}
+
 /// The never-move rules (SPEC-M2 #1): the pointer over the dock (its capsules, `glide::capsule_on_screen`, plus a
 /// small margin), the search panel open, or a drag running (T17, [`set_drag`]).
 pub fn blocked(pointer: Option<(i32, i32)>, capsule: Option<Rect>, search_open: bool, drag: bool) -> Option<&'static str> {
@@ -247,11 +256,10 @@ pub fn blocked(pointer: Option<(i32, i32)>, capsule: Option<Rect>, search_open: 
     if search_open {
         return Some("the search panel is open");
     }
-    if let (Some((x, y)), Some(c)) = (pointer, capsule) {
-        let m = 8.0;
-        if contains_point(&Rect::new(c.x - m, c.y - m, c.w + 2.0 * m, c.h + 2.0 * m), x as f64, y as f64) {
-            return Some("the pointer is over the dock");
-        }
+    if let (Some((x, y)), Some(c)) = (pointer, capsule)
+        && contains_point(&near_dock(&c), x as f64, y as f64)
+    {
+        return Some("the pointer is over the dock");
     }
     None
 }
@@ -273,6 +281,11 @@ pub enum Action {
 pub struct Scheduler {
     /// A debounced evaluation: when it is due and what triggered it (the latest event).
     pending: Option<(Instant, &'static str)>,
+    /// The first window event of the pending burst (the [`MAX_WAIT`] cap counts from it).
+    burst: Option<Instant>,
+    /// An evaluation was skipped because the pointer was over the dock or search was open (T19, T15 gap 2): when that
+    /// clears, evaluate once.
+    blocked: Option<&'static str>,
     /// When the pointer left the dock's monitor (None: it is on the dock's monitor).
     away_since: Option<Instant>,
     /// A follow came due but was blocked: wait for the next pointer event instead of spinning on a past deadline.
@@ -281,9 +294,25 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    /// A window event on the dock's monitor: (re)start the debounce.
+    /// A window event on the dock's monitor: (re)start the debounce, but never past [`MAX_WAIT`] after the burst's
+    /// first event.
     pub fn window_event(&mut self, now: Instant, trigger: &'static str) {
-        self.pending = Some((now + DEBOUNCE, trigger));
+        let first = *self.burst.get_or_insert(now);
+        self.pending = Some(((now + DEBOUNCE).min(first + MAX_WAIT), trigger));
+    }
+    /// The evaluation for `trigger` was skipped by a block that can clear (pointer over the dock, search open).
+    pub fn blocked_eval(&mut self, trigger: &'static str) {
+        self.blocked = Some(trigger);
+    }
+    /// A block cleared: if an evaluation was skipped meanwhile, schedule one (debounced as usual). Otherwise nothing.
+    pub fn block_cleared(&mut self, now: Instant) {
+        if self.blocked.take().is_some() {
+            self.window_event(now, "block cleared");
+        }
+    }
+    #[cfg(test)]
+    pub fn awaiting_unblock(&self) -> bool {
+        self.blocked.is_some()
     }
     /// The pointer is off the dock's monitor (or moved again while away): arm the dwell once, and re-try a held one.
     pub fn pointer_away(&mut self, now: Instant) {
@@ -331,6 +360,7 @@ impl Scheduler {
             && now >= t
         {
             self.pending = None;
+            self.burst = None;
             return Some(Action::Evaluate(trigger));
         }
         None
@@ -345,6 +375,8 @@ impl Scheduler {
         self.away_since = None;
         self.follow_held = false;
         self.pending = None;
+        self.burst = None;
+        self.blocked = None; // the dock's monitor changed: the follow just chose there
         if moved {
             self.moved(now);
         }
@@ -443,6 +475,38 @@ mod win {
         Window(&'static str),
         Away,
         Back,
+        /// A block that skipped an evaluation cleared (the pointer left the dock, search closed).
+        Unblocked,
+    }
+
+    /// What the hook thread watches after an evaluation was blocked, on the cursor events it already gets (no timer).
+    #[derive(Clone, Copy)]
+    enum Unblock {
+        /// The pointer was over the dock: these bounds (with the never-move margin).
+        Pointer(Rect),
+        /// The search panel was open.
+        Search,
+    }
+
+    static UNBLOCK: Mutex<Option<Unblock>> = Mutex::new(None);
+
+    fn set_unblock(u: Option<Unblock>) {
+        *UNBLOCK.lock().unwrap_or_else(|e| e.into_inner()) = u;
+    }
+
+    /// Hook thread, on a cursor event: the watched block cleared? Then stop watching and tell the worker.
+    fn check_unblock(x: i32, y: i32) {
+        let mut g = UNBLOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cleared = match *g {
+            None => return,
+            Some(Unblock::Pointer(r)) => !contains_point(&r, x as f64, y as f64),
+            Some(Unblock::Search) => !search_open(),
+        };
+        if cleared {
+            *g = None;
+            drop(g);
+            send(Msg::Unblocked);
+        }
     }
 
     static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
@@ -529,6 +593,7 @@ mod win {
         if event == EVENT_OBJECT_LOCATIONCHANGE && id_object == OBJID_CURSOR.0 {
             let Some(b) = dock_bounds() else { return };
             let Some((x, y)) = cursor() else { return };
+            check_unblock(x, y);
             if contains_point(&b, x as f64, y as f64) {
                 if AWAY.swap(false, Ordering::SeqCst) {
                     send(Msg::Back);
@@ -755,8 +820,15 @@ mod win {
             let name = name_of(&monitors, &m.id);
             let head = format!("placement: eval ({trigger}) {name} {}", cur.spot.name());
             let capsule = crate::glide::capsule_on_screen();
-            if let Some(why) = blocked(cursor(), capsule, search_open(), dragging()) {
+            let (search, drag) = (search_open(), dragging());
+            if let Some(why) = blocked(cursor(), capsule, search, drag) {
                 log(&format!("{head} | stay: {why}"));
+                // T19: the pointer over the dock or search open clear by themselves; evaluate once when they do. (A
+                // drag ends in a Fixed save or a cancel home, and its own end re-checks nothing.)
+                if !drag {
+                    self.sched.blocked_eval(trigger);
+                    set_unblock(Some(if search { Unblock::Search } else { Unblock::Pointer(capsule.map_or(m.bounds, |c| near_dock(&c))) }));
+                }
                 return;
             }
             if let Some(f) = fixed_spot(&crate::config::placement(), &m.id) {
@@ -880,6 +952,7 @@ mod win {
                         self.sched.pointer_back();
                         self.held = None;
                     }
+                    Some(Msg::Unblocked) => self.sched.block_cleared(Instant::now()),
                     None => {}
                 }
                 while let Some(action) = self.sched.due(Instant::now()) {
@@ -909,8 +982,9 @@ mod win {
         let dock = crate::glide::snapshot().and_then(|e| monitors.iter().find(|m| m.id == e.monitor).map(|m| m.bounds));
         set_dock_bounds(dock.or_else(|| monitors.iter().find(|m| m.primary).map(|m| m.bounds)));
         log(&format!(
-            "placement: watching window events (debounce {} ms, cooldown {} ms, follow dwell {} ms; constants, not tokens){}",
+            "placement: watching window events (debounce {} ms, max wait {} ms, cooldown {} ms, follow dwell {} ms){}",
             DEBOUNCE.as_millis(),
+            MAX_WAIT.as_millis(),
             COOLDOWN.as_millis(),
             FOLLOW_DWELL.as_millis(),
             if spawned { "" } else { " | ERROR a thread failed to start" }
@@ -1118,6 +1192,76 @@ mod tests {
         assert_eq!(s.due(t + Duration::from_millis(500)), Some(Action::Evaluate("foreground")));
         assert_eq!(s.due(t + Duration::from_millis(600)), None);
         assert_eq!(s.next_deadline(), None);
+    }
+
+    /// T19 (T15 gap 1): an app animating its own window sends events every 50 ms without pause; the debounce alone
+    /// would never fire. It still evaluates 2 s after the stream began, then again every 2 s; the cooldown still holds.
+    #[test]
+    fn a_continuous_event_stream_still_evaluates_every_2_s() {
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let mut s = Scheduler::default();
+        let mut evals = Vec::new();
+        for n in (0..=7000u64).step_by(50) {
+            s.window_event(ms(n), "window moved");
+            if let Some(a) = s.due(ms(n)) {
+                evals.push((n, a));
+            }
+        }
+        assert_eq!(evals, vec![(2000, Action::Evaluate("window moved")), (4050, Action::Evaluate("window moved")), (6100, Action::Evaluate("window moved"))]);
+        // With a move at 2000, the next evaluation waits out the 3 s cooldown instead.
+        let mut s = Scheduler::default();
+        let mut evals = Vec::new();
+        for n in (0..=7000u64).step_by(50) {
+            s.window_event(ms(n), "window moved");
+            if s.due(ms(n)).is_some() {
+                evals.push(n);
+                s.moved(ms(n));
+            }
+        }
+        assert_eq!(evals, vec![2000, 5000]);
+        // A short burst is still a plain 300 ms debounce.
+        let mut s = Scheduler::default();
+        s.window_event(ms(0), "foreground");
+        assert_eq!(s.next_deadline(), Some(ms(300)));
+    }
+
+    /// T19 (T15 gap 2): an evaluation skipped because the pointer was over the dock (or search was open) runs once,
+    /// debounced, when that clears. Nothing is pending at rest otherwise.
+    #[test]
+    fn a_blocked_evaluation_runs_once_when_the_block_clears() {
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let mut s = Scheduler::default();
+        s.window_event(ms(0), "foreground");
+        assert_eq!(s.due(ms(300)), Some(Action::Evaluate("foreground")));
+        s.blocked_eval("foreground"); // the worker found the pointer over the dock
+        assert_eq!(s.next_deadline(), None, "no timer while blocked: the hook watches the cursor events it already gets");
+        assert!(s.awaiting_unblock());
+        s.block_cleared(ms(5000));
+        assert_eq!(s.next_deadline(), Some(ms(5300)), "debounced as usual");
+        assert_eq!(s.due(ms(5300)), Some(Action::Evaluate("block cleared")));
+        assert_eq!(s.next_deadline(), None);
+        // Once only: a second clear (the hook's watch firing again) does nothing.
+        s.block_cleared(ms(6000));
+        assert_eq!(s.next_deadline(), None);
+        // A clear with nothing skipped does nothing either.
+        let mut s = Scheduler::default();
+        s.block_cleared(ms(0));
+        assert_eq!(s.next_deadline(), None);
+        // A follow to another monitor forgets a skipped evaluation (it chose there).
+        let mut s = Scheduler::default();
+        s.blocked_eval("foreground");
+        s.followed(ms(0), true);
+        s.block_cleared(ms(100));
+        assert_eq!(s.next_deadline(), None, "nothing scheduled");
+    }
+
+    /// The pointer leaving the dock's padded capsules is what clears the "over the dock" block.
+    #[test]
+    fn near_dock_is_the_never_move_area() {
+        let r = near_dock(&Rect::new(580.0, 1012.0, 760.0, 56.0));
+        assert_eq!(r, Rect::new(572.0, 1004.0, 776.0, 72.0));
     }
 
     #[test]

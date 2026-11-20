@@ -177,3 +177,17 @@ describe("tokens.css (T16, option B)", () => {
     expect(light["--clock-date-w-vertical"]).toMatch(/ch$/);
   });
 });
+
+describe("tokens.css (T19)", () => {
+  const light = block(":root");
+
+  it("the placement timings equal the backend's COOLDOWN and FOLLOW_DWELL (placement.rs can't read CSS)", () => {
+    const rs: string = readFileSync(new URL("../../src-tauri/src/placement.rs", import.meta.url), "utf8");
+    for (const [token, name, ms] of [["--t-place-cooldown", "COOLDOWN", 3000], ["--t-monitor-follow", "FOLLOW_DWELL", 1500]] as const) {
+      const m = new RegExp(`pub const ${name}: Duration = Duration::from_millis\\((\\d+)\\);`).exec(rs);
+      expect(m, `${name} in placement.rs`).not.toBeNull();
+      expect(parseMs(light[token]), token).toBe(Number(m![1]));
+      expect(Number(m![1]), name).toBe(ms); // SPEC-M2 #1, #5
+    }
+  });
+});

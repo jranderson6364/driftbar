@@ -112,6 +112,11 @@
   --t-glide: 350ms;
   /* A monitor change teleports (DECISIONS #36): shrink, jump, grow, half each. Must equal glide.rs TELEPORT_MS. */
   --t-teleport: 400ms;
+  /* Automatic placement (SPEC-M2 #1, #5). They mirror placement.rs COOLDOWN (at least this long between moves) and
+     FOLLOW_DWELL (the pointer stays on another monitor this long before the dock follows); the backend can't read CSS,
+     and tokens.test.ts checks the two agree. */
+  --t-place-cooldown: 3000ms;
+  --t-monitor-follow: 1500ms;
   /* Per-monitor dock scale (DECISIONS #37): on a monitor whose scaling (devicePixelRatio) is at least
      --dock-scale-dpr, the whole dock (contents and every size reported to the backend) is drawn at --dock-scale-hidpi;
      elsewhere at 1. Jason's monitors: m0 1080p at 100% -> 1.0, m1 2880x1800 at 175% -> 0.8. Tune by eye. */

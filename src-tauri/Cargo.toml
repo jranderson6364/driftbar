@@ -98,15 +98,8 @@ windows-core = "0.62"
 windows-future = "0.3"
 windows-collections = "0.3"
 
-# T10's capture spike benchmarks WGC / DXGI / GDI. Placement ships gdi2 only (DECISIONS #33, T15), so the D3D / WGC
-# features are off by default and the spike builds only with `--features capture-spike`. It is stale since T15 (it
-# includes capture.rs by path, which now uses crate::dock_state::Spot); kept for reference.
-[features]
-capture-spike = ["win32/Graphics_Capture", "win32/Graphics_DirectX", "win32/Graphics_DirectX_Direct3D11", "win32/Security_Authorization_AppCapabilityAccess", "win32/Win32_Graphics_Direct3D", "win32/Win32_Graphics_Direct3D11", "win32/Win32_Graphics_Dxgi", "win32/Win32_Graphics_Dxgi_Common", "win32/Win32_System_WinRT_Direct3D11", "win32/Win32_System_WinRT_Graphics_Capture"]
-
-[[example]]
-name = "capture_spike"
-required-features = ["capture-spike"]
+# T10's capture spike (WGC / DXGI / GDI) was removed in T19: placement ships gdi2 only (DECISIONS #33), and the spike
+# no longer built after T15. It is in git history (src-tauri/examples/capture_spike.rs, before T19).
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
