@@ -46,3 +46,25 @@ Slice done: T10 (capture, DECISIONS #33), T12 (glide, #34), T13 (two-capsule cli
 | T17 Drag and menu | 3 | #7, reduced motion for #6 | per task file | T15, T16 |
 
 Same builder rules as milestone 1 (above). Then one takeover-on device test with Jason on both monitors (gate W), then Harden.
+
+# Milestone 3 waves: glances (`docs/SPEC-M3.md`, approved 2026-11-19)
+Slice done: T21 (AI usage sources, merged), T22 (Google sign-in and reads, probe on `claude/feat-t22-14ba6e`, reference only). Style: STYLE "Glances" (usage B, Now stack D+B, DECISIONS #41). Open from the slice: the Google token day-8 check on 2026-11-27 (Lead).
+
+```
+ Wave 1             Wave 2 (parallel, 3 builders)
+ ┌──────────┐       ┌───────────────────────────────────────────────┐
+ │ T23      │ ────► │ T24 Google + glance backend (#1–#5, #7)       │
+ │ Glance   │ ────► │ T25 AI usage reader + badge on icons (#6)     │
+ │ seams    │ ────► │ T26 Now stack + hover cards UI (#2, #3, #5)   │
+ └──────────┘       └───────────────────────────────────────────────┘
+                     then Lead: integration, one takeover-on device test with Jason (gate W), Harden
+```
+
+| Task | Wave | SPEC-M3 | Owns (summary; exact list in the task file) | Needs |
+|---|---|---|---|---|
+| T23 Glance seams | 1 | (enables all) | `lib.rs`, `Cargo.toml`/lock, `tauri.conf.json` (card window), `config.rs`, `tokens.css`, `+page.svelte`, `src/lib/ipc/index.ts`, `search.rs` (one function made shared), stubs: `google.rs`, `ics.rs`, `glance.rs`, `ai_usage.rs`, `card.rs`, `src/lib/ipc/{glance,usage}.ts`, `src/lib/dock/NowStack.svelte`, `src/routes/card/+page.svelte` | slice |
+| T24 Google + glance backend | 2 | #1, #2, #3, #4, #5, #7 | `google.rs`, `ics.rs`, `glance.rs` (+ tests), `src/lib/ipc/glance.ts` | T23 |
+| T25 AI usage | 2 | #6, #7 | `ai_usage.rs` (+ tests), `src/lib/ipc/usage.ts`, `src/lib/dock/Apps.svelte`, new `src/lib/dock/UsageBadge.svelte` | T23 |
+| T26 Glance UI | 2 | #2, #3, #5 (UI), STYLE "Glances" | `src/lib/dock/NowStack.svelte`, new glance components, `card.rs`, `src/routes/card/+page.svelte`, `src/lib/dock/devMock.ts` | T23 |
+
+Same builder rules as milestones 1 and 2 (above). Wave 2 builders code against the T23 types: T24 and T25 emit events, T26 draws from the dev mock until the Lead integrates. One takeover-on device test with Jason after the merge.
