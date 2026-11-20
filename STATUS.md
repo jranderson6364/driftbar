@@ -1,6 +1,6 @@
 # Status: Driftbar
 
-Only the Lead edits this file. Updated: 2026-11-17
+Only the Lead edits this file. Updated: 2026-11-19
 
 **Lead:** Claude Code · **Operator:** Codex · **Rules:** docs/RULES.md
 
@@ -22,6 +22,15 @@ Only the Lead edits this file. Updated: 2026-11-17
 | K Style board (vertical dock) | Yes: Jason picked B Split (DECISIONS #34) | 2026-11-17 |
 | V Slice (borderless capture, glide, vertical capsule) | Yes: capture (T10), glide incl. monitor crossing (T12) and B's two-capsule split (T13) passed; glide and split approved by Jason by eye | 2026-11-17 |
 | W Waves (T14 → T15/T16 → T17) | All waves merged; T18 magnetic drag approved by Jason by eye (2026-11-19). Left for gate W: reduced motion by eye (optional) | |
+| H Harden | T19 drafted (tasks/T19-harden-m2.md); fresh review not run yet, blockers not filled | |
+
+## Milestone 3 (glances, docs/SPEC-M3.md)
+Runs alongside M2 hardening: the spec and the slice touch no file T19 owns. Waves wait for T19 to merge (they need `+page.svelte`, `tokens.css`).
+| Phase | Gate met | Date |
+|---|---|---|
+| S Spec | Yes, approved by Jason (DECISIONS #40) | 2026-11-19 |
+| K Style board (glances, usage mark on the Claude/Codex icons) | | |
+| V Slice (AI usage sources, Google sign-in that stays, one real event + task) | | |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
