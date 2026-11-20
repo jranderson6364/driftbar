@@ -22,7 +22,7 @@ Only the Lead edits this file. Updated: 2026-11-19
 | K Style board (vertical dock) | Yes: Jason picked B Split (DECISIONS #34) | 2026-11-17 |
 | V Slice (borderless capture, glide, vertical capsule) | Yes: capture (T10), glide incl. monitor crossing (T12) and B's two-capsule split (T13) passed; glide and split approved by Jason by eye | 2026-11-17 |
 | W Waves (T14 → T15/T16 → T17) | All waves merged; T18 magnetic drag approved by Jason by eye (2026-11-19). Left for gate W: reduced motion by eye (optional) | |
-| H Harden | Fresh review done (no blockers). T19 built on claude/festive-boyd-c00908 (114 + 269 tests); awaiting merge, then idle measurements with Jason | |
+| H Harden | Fresh review done (no blockers); T19 merged (e25e332). Takeover-on idle on the e25e332 + 0a54a54 build: 0.14% of one core, 132 MB private working set over 8 processes (under 150; above the old 99–122 band). Left: Jason checks the taller side search panel (0a54a54) and the edge hysteresis by eye | |
 
 ## Milestone 3 (glances, docs/SPEC-M3.md)
 Runs alongside M2 hardening: the spec and the slice touch no file T19 owns. Waves wait for T19 to merge (they need `+page.svelte`, `tokens.css`).
@@ -54,7 +54,7 @@ Runs alongside M2 hardening: the spec and the slice touch no file T19 owns. Wave
 | Lead fixes after wave 2 | Lead + `t16-vertical` | main 336a9cc (search beside the expanded dock), f579ab8 (teleport decides the mode first) | | **merged, verified by Jason** | Both bugs from Jason's first run fixed and checked live |
 | T17 Drag and menu (M2 wave 3) | `t17-drag` (done) | squash of claude/feat-t17-13b695 (cf33906) as 1dd3c15 | tasks/T17-drag-menu.md | **merged** 2026-11-18 | 112 + 256 tests. Drag overlay lives only during a drag. Jason tried it: drag and Auto placement work; outlines to be replaced by T18 |
 | T18 Magnetic drag (M2 follow-up) | `t18-magnetic-drag` (done) | squash of claude/feat-t18-dba34c (521a277) as 02f9748 | tasks/T18-magnetic-drag.md | **merged** 2026-11-18 | 112 + 263 tests. Overlay removed. **Drag feel approved by Jason** (plus a 1 s hold before the shrink after a drop, fd9389d). Gaps in handoff |
-| T19 Harden M2 (phase H) | `t19-harden-milestone-2` (done) | claude/festive-boyd-c00908 (43dd1d8) | tasks/T19-harden-m2.md | **built, not merged** | Fresh review 2026-11-19: no blockers; one cheap drag-loop hardening plus six known gaps |
+| T19 Harden M2 (phase H) | `t19-harden-milestone-2` (done) | squash of claude/festive-boyd-c00908 (43dd1d8) as e25e332 | tasks/T19-harden-m2.md | **merged** 2026-11-19 | Fresh review 2026-11-19: no blockers; one cheap drag-loop hardening plus six known gaps |
 | T20 Glance style board (M3 K) | `t20-glance-board` | own worktree | tasks/T20-glance-board.md | **started** 2026-11-19 | Design only: usage mark, next event, one task; Jason picks |
 | T21 AI usage spike (M3 V step 1) | `t21-ai-usage` | own worktree | tasks/T21-ai-usage-spike.md | **started** 2026-11-19 | Read-only probes of Claude and Codex usage sources; no app code |
 
