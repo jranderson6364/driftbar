@@ -56,7 +56,8 @@ Runs alongside M2 hardening: the spec and the slice touch no file T19 owns. Wave
 | T18 Magnetic drag (M2 follow-up) | `t18-magnetic-drag` (done) | squash of claude/feat-t18-dba34c (521a277) as 02f9748 | tasks/T18-magnetic-drag.md | **merged** 2026-11-18 | 112 + 263 tests. Overlay removed. **Drag feel approved by Jason** (plus a 1 s hold before the shrink after a drop, fd9389d). Gaps in handoff |
 | T19 Harden M2 (phase H) | `t19-harden-milestone-2` (done) | squash of claude/festive-boyd-c00908 (43dd1d8) as e25e332 | tasks/T19-harden-m2.md | **merged** 2026-11-19 | Fresh review 2026-11-19: no blockers; one cheap drag-loop hardening plus six known gaps |
 | T20 Glance style board (M3 K) | `t20-glance-board` | claude/feat-t20-019501 (c4778f8), not merged | tasks/T20-glance-board.md | **done** | Jason picked B / D / B; written into STYLE.md |
-| T21 AI usage spike (M3 V step 1) | `t21-ai-usage` (done) | claude/feat-t21-a4f4aa (b2af3cb), not merged | tasks/T21-ai-usage-spike.md | **done** | Codex: rollout logs via `state_5.sqlite`. Claude: status-line tee (opt-in pending). Open questions 1–4 in tasks/handoff/T21.md |
+| T21 AI usage spike (M3 V step 1) | `t21-ai-usage` (done) | squash of claude/feat-t21-a4f4aa (b2af3cb) as b2a7679 | tasks/T21-ai-usage-spike.md | **merged** 2026-11-19 | Codex: rollout logs via `state_5.sqlite`. Claude: status-line tee, verified against `/usage`. 5-hour window only (DECISIONS #42) |
+| T22 Google sign-in spike (M3 V steps 2–3) | `t22-google-signin` | own worktree | tasks/T22-google-signin-spike.md | **started** 2026-11-19 | Google Cloud project `driftbar-515306`, Desktop client, in Testing (Publish greyed out until Branding has a home page and privacy link). Keys in `.env`. Jason clicks the consent screen |
 
 ## Builds on device
 | Tag | Date | What changed | Test result |
