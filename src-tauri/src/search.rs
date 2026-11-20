@@ -472,8 +472,19 @@ fn panel_position(c: (f64, f64, f64, f64), wa: (f64, f64, f64, f64), panel: (f64
     (x.round() as i32, y.round() as i32)
 }
 
+/// The panel's height in logical px. Beside a side dock it grows to the dock's height (Jason: the 460 px panel looked
+/// small next to the tall vertical dock), never shorter than usual and never taller than the work area allows.
+/// Above or below a horizontal dock it stays `WINDOW_H`.
+fn panel_height(side: PanelSide, dock_h: f64, work_h: f64) -> f64 {
+    match side {
+        PanelSide::RightOf | PanelSide::LeftOf => dock_h.min(work_h - 2.0 * GAP_ABOVE_DOCK).max(WINDOW_H),
+        PanelSide::Above | PanelSide::Below => WINDOW_H,
+    }
+}
+
 /// Next to the dock wherever it is (M2): above a bottom dock, below a top dock, beside a side dock, clear of the
-/// dock's expanded size, inside the dock's monitor.
+/// dock's expanded size, inside the dock's monitor. Resizes the (still hidden) window first when the side needs another
+/// height, so a show never resizes on screen.
 fn place(app: &AppHandle, w: &WebviewWindow) -> Result<(), String> {
     let size = w.outer_size().map_err(|e| e.to_string())?;
     let (x, y) = match (crate::glide::capsule_on_screen(), crate::glide::snapshot()) {
@@ -486,7 +497,17 @@ fn place(app: &AppHandle, w: &WebviewWindow) -> Result<(), String> {
                 }
                 None => ((c.x - 10_000.0, c.y - 10_000.0, 20_000.0, 20_000.0), 1.0),
             };
-            panel_position((c.x, c.y, c.w, c.h), wa, (size.width as f64, size.height as f64), panel_side(ev.spot), GAP_ABOVE_DOCK * ms, ms)
+            let side = panel_side(ev.spot);
+            // Physical px at the dock's monitor's scale (the window may still be on the other monitor).
+            // A side pill (the hotkey force-expands it as the panel opens) counts at option B's full pair height.
+            let dock_h = if c.w < 42.0 * ms { crate::glide::PAIR_H } else { c.h / ms };
+            let want = ((PANEL_W * ms).round(), (panel_height(side, dock_h, wa.3 / ms) * ms).round());
+            if ((want.0 - size.width as f64).abs() > 1.0 || (want.1 - size.height as f64).abs() > 1.0)
+                && let Err(e) = w.set_size(tauri::PhysicalSize::new(want.0 as u32, want.1 as u32))
+            {
+                config::log(&format!("search: ERROR resizing the window: {e}"));
+            }
+            panel_position((c.x, c.y, c.w, c.h), wa, want, side, GAP_ABOVE_DOCK * ms, ms)
         }
         _ => {
             let scale = w.scale_factor().map_err(|e| e.to_string())?;
@@ -909,6 +930,22 @@ mod tests {
         // Left-middle vertical pill 28 wide at x 12: cleared at its expanded 56.
         let (x, _) = panel_position((12.0, 500.0, 28.0, 72.0), WA, PANEL, PanelSide::RightOf, 12.0, 1.0);
         assert_eq!(x, 12 + 56 + 12);
+    }
+
+    #[test]
+    fn beside_a_side_dock_the_panel_is_as_tall_as_the_dock() {
+        // Jason: next to the tall vertical dock the 460 px panel looked small.
+        assert_eq!(panel_height(PanelSide::LeftOf, 762.0, 1029.0), 762.0);
+        assert_eq!(panel_height(PanelSide::RightOf, 610.0, 1029.0), 610.0);
+        // Never shorter than usual, never past the work area (less a gap at each end).
+        assert_eq!(panel_height(PanelSide::RightOf, 300.0, 1029.0), WINDOW_H);
+        assert_eq!(panel_height(PanelSide::LeftOf, 1200.0, 1029.0), 1029.0 - 24.0);
+        // Above or below a horizontal dock it's unchanged.
+        assert_eq!(panel_height(PanelSide::Above, 762.0, 1029.0), WINDOW_H);
+        assert_eq!(panel_height(PanelSide::Below, 56.0, 1029.0), WINDOW_H);
+        // The tall panel is centred on the dock, beside it.
+        let (x, y) = panel_position((1852.0, 159.0, 56.0, 762.0), WA, (560.0, 762.0), PanelSide::LeftOf, 12.0, 1.0);
+        assert_eq!((x, y), (1852 - 12 - 560, 159));
     }
 
     #[test]
