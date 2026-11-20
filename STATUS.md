@@ -30,7 +30,7 @@ Runs alongside M2 hardening: the spec and the slice touch no file T19 owns. Wave
 |---|---|---|
 | S Spec | Yes, approved by Jason (DECISIONS #40) | 2026-11-19 |
 | K Style board (glances, usage mark on the Claude/Codex icons) | Yes: Jason picked usage B, event D, task B (DECISIONS #41, STYLE "Glances") | 2026-11-19 |
-| V Slice (AI usage sources, Google sign-in that stays, one real event + task) | Step 1 (T21): Codex readable from local logs (probe run, 81% / 97% left); Claude via an opt-in status-line tee, **waiting on Jason's one-line opt-in**; neither checked against the apps yet. Steps 2–3 (Google sign-in, one real event + task) not started | |
+| V Slice (AI usage sources, Google sign-in that stays, one real event + task) | Step 1 (T21): Codex readable from local logs (probe run, 81% / 97% left); Claude via an opt-in status-line tee, opt-in line added to `~/.claude/statusline.ps1` 2026-11-19 (backup `statusline.ps1.bak-driftbar`; dry run with synthetic input passed), **waiting on one terminal Claude Code message** (this desktop Code tab session wrote no file, so it probably doesn't run the status line, not verified); neither checked against the apps yet. Steps 2–3 (Google sign-in, one real event + task) not started | |
 
 ## Current wave
 | Task | Owner (session) | Branch | Owns | State | Notes |
