@@ -422,16 +422,16 @@ fn focused_now(app: &AppHandle) -> bool {
     window(app).and_then(|w| w.is_focused().map_err(|e| e.to_string())).unwrap_or(false)
 }
 
-/// Which side of the dock the panel opens on.
+/// Which side of the dock the panel opens on. Shared with the glance card (`card.rs`, T23).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PanelSide {
+pub(crate) enum PanelSide {
     Above,
     Below,
     RightOf,
     LeftOf,
 }
 
-fn panel_side(spot: crate::dock_state::Spot) -> PanelSide {
+pub(crate) fn panel_side(spot: crate::dock_state::Spot) -> PanelSide {
     use crate::dock_state::Spot::*;
     match spot {
         BottomLeft | BottomMiddle | BottomRight => PanelSide::Above,
@@ -486,6 +486,16 @@ fn panel_height(side: PanelSide, dock_h: f64, work_h: f64) -> f64 {
 /// dock's expanded size, inside the dock's monitor. Resizes the (still hidden) window first when the side needs another
 /// height, so a show never resizes on screen.
 fn place(app: &AppHandle, w: &WebviewWindow) -> Result<(), String> {
+    place_beside_dock(app, w, PANEL_W, &panel_height, GAP_ABOVE_DOCK, None)
+}
+
+/// The search panel's placement, shared with the glance card (T23, `card.rs`): puts the hidden window `w` beside the
+/// dock on the side [`panel_side`] picks, `gap` logical px away, `width` logical px wide and `height(side, dock_h,
+/// work_h)` logical px tall (both in the dock monitor's logical px). `along` = (start, length) in physical screen px on
+/// the dock's long axis (x for a horizontal dock, y for a vertical one) centres the window on that span instead of the
+/// whole capsule (the card beside its hovered line); None centres on the capsule, as search does. Before the dock is
+/// laid out: the primary monitor's bottom middle, at the window's current size.
+pub(crate) fn place_beside_dock(app: &AppHandle, w: &WebviewWindow, width: f64, height: &dyn Fn(PanelSide, f64, f64) -> f64, gap: f64, along: Option<(f64, f64)>) -> Result<(), String> {
     let size = w.outer_size().map_err(|e| e.to_string())?;
     let (x, y) = match (crate::glide::capsule_on_screen(), crate::glide::snapshot()) {
         (Some(c), Some(ev)) => {
@@ -501,13 +511,13 @@ fn place(app: &AppHandle, w: &WebviewWindow) -> Result<(), String> {
             // Physical px at the dock's monitor's scale (the window may still be on the other monitor).
             // A side pill (the hotkey force-expands it as the panel opens) counts at option B's full pair height.
             let dock_h = if c.w < 42.0 * ms { crate::glide::PAIR_H } else { c.h / ms };
-            let want = ((PANEL_W * ms).round(), (panel_height(side, dock_h, wa.3 / ms) * ms).round());
+            let want = ((width * ms).round(), (height(side, dock_h, wa.3 / ms) * ms).round());
             if ((want.0 - size.width as f64).abs() > 1.0 || (want.1 - size.height as f64).abs() > 1.0)
                 && let Err(e) = w.set_size(tauri::PhysicalSize::new(want.0 as u32, want.1 as u32))
             {
-                config::log(&format!("search: ERROR resizing the window: {e}"));
+                config::log(&format!("search: ERROR resizing the window {}: {e}", w.label()));
             }
-            panel_position((c.x, c.y, c.w, c.h), wa, want, side, GAP_ABOVE_DOCK * ms, ms)
+            panel_position(aligned((c.x, c.y, c.w, c.h), side, along), wa, want, side, gap * ms, ms)
         }
         _ => {
             let scale = w.scale_factor().map_err(|e| e.to_string())?;
@@ -517,6 +527,16 @@ fn place(app: &AppHandle, w: &WebviewWindow) -> Result<(), String> {
         }
     };
     w.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())
+}
+
+/// The capsule `c` with its long-axis span replaced by `along` (for centring on a part of the dock); unchanged for None.
+/// The short axis (and so the pill rule in [`panel_position`]) is the capsule's own.
+fn aligned(c: (f64, f64, f64, f64), side: PanelSide, along: Option<(f64, f64)>) -> (f64, f64, f64, f64) {
+    match (along, side) {
+        (None, _) => c,
+        (Some((start, len)), PanelSide::Above | PanelSide::Below) => (start, c.1, len, c.3),
+        (Some((start, len)), PanelSide::RightOf | PanelSide::LeftOf) => (c.0, start, c.2, len),
+    }
 }
 
 pub fn show(app: &AppHandle, t0: Instant, source: &'static str) -> Result<(), String> {
@@ -964,6 +984,18 @@ mod tests {
         for (spot, side) in [(BottomMiddle, PanelSide::Above), (TopLeft, PanelSide::Below), (LeftMiddle, PanelSide::RightOf), (RightMiddle, PanelSide::LeftOf)] {
             assert_eq!(panel_side(spot), side);
         }
+    }
+
+    #[test]
+    fn along_recentres_only_the_long_axis() {
+        let c = (600.0, 1000.0, 720.0, 56.0);
+        assert_eq!(aligned(c, PanelSide::Above, None), c, "search: the whole capsule");
+        assert_eq!(aligned(c, PanelSide::Above, Some((700.0, 176.0))), (700.0, 1000.0, 176.0, 56.0));
+        let v = (1852.0, 159.0, 56.0, 762.0);
+        assert_eq!(aligned(v, PanelSide::LeftOf, Some((300.0, 40.0))), (1852.0, 300.0, 56.0, 40.0));
+        // A 300 px card above the 176 px Now stack is centred on the stack, not the dock.
+        let (x, _) = panel_position(aligned(c, PanelSide::Above, Some((700.0, 176.0))), WA, (300.0, 220.0), PanelSide::Above, 12.0, 1.0);
+        assert_eq!(x, 700 + (176 - 300) / 2);
     }
     use super::*;
 

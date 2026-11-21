@@ -44,10 +44,37 @@
         "visible": false,
         "focus": false,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu"
+      },
+      {
+        "label": "card",
+        "title": "Driftbar card",
+        "url": "/card",
+        "width": 300,
+        "height": 220,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "visible": false,
+        "focus": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu"
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "capabilities": [
+        "default",
+        {
+          "identifier": "card",
+          "description": "T23: the glance card window (listens to the glance event; app commands need no entry).",
+          "windows": ["card"],
+          "permissions": ["core:default", "opener:default"]
+        }
+      ]
     }
   },
   "bundle": {

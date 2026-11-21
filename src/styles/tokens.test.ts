@@ -191,3 +191,23 @@ describe("tokens.css (T19)", () => {
     }
   });
 });
+
+describe("tokens.css (T23, STYLE \"Glances\")", () => {
+  it("has every glance token, with --soon in both themes", () => {
+    const root = block(":root");
+    expect(root["--soon"]).toBe("#1f5fcf");
+    expect(block(":root", "@media (prefers-color-scheme: dark)")["--soon"]).toBe("#7fb0ff");
+    expect(root["--usage-track"]).toBe("var(--control)");
+    expect(root["--usage-low"]).toBe("var(--warn)");
+    expect(root["--usage-badge"]).toBe(root["--np-badge"]);
+    expect(parsePx(root["--glance-stack-w"])).toBe(176);
+    expect(parsePx(root["--glance-glyph"])).toBe(12);
+    expect(parsePx(root["--glance-card-w"])).toBe(300);
+    expect(parsePx(root["--imp-dot"])).toBe(4);
+    expect(root["--glance-fs"]).toBe("var(--fs-small)");
+    expect(parsePx(root["--fs-small"])).toBe(11.5);
+    expect(parsePx(root["--glance-tile"])).toBe(40);
+    expect(parsePx(root["--glance-glyph-tile"])).toBe(16);
+    expect(parsePx(root["--usage-donut"])).toBe(10);
+  });
+});

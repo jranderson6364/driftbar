@@ -1,6 +1,8 @@
 // The IPC core (T02): the only place that talks to the Rust backend, with one feature file per task beside it
 // (apps.ts T03, widgets.ts T05, system.ts T06, search.ts T04). Components import from "$lib/ipc" (this file)
 // or "$lib/ipc/<feature>". Feature files call `invoke` with their module's command prefix (see lib.rs).
+// M3 (T23): glance.ts (the `glance` event, `glance_*`, `google_*` and `card_*` commands; T24) and usage.ts (the
+// `ai-usage` event and `ai_usage_get`; T25). Their types are frozen by T23 (tasks/handoff/T23.md).
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { Anchor, DockRects, DockShapes, Mode, Orientation, Pin } from "../dockState";
@@ -129,3 +131,6 @@ export function windowReady(label: string): Promise<void> {
 export function showDockMenu(): Promise<void> {
   return invoke("show_dock_menu");
 }
+
+export type { CardAnchor, CardKind, Glance, NextEvent, TaskView } from "./glance";
+export type { AiUsage, UsageApp } from "./usage";

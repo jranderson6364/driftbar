@@ -122,6 +122,19 @@
      elsewhere at 1. Jason's monitors: m0 1080p at 100% -> 1.0, m1 2880x1800 at 175% -> 0.8. Tune by eye. */
   --dock-scale-hidpi: 0.8;
   --dock-scale-dpr: 1.5;
+  /* Glances (M3, STYLE "Glances", DECISIONS #41; values from tasks/handoff/T20.md "Proposed tokens", T23). */
+  --soon: #1f5fcf; /* the event line from 10 min before and while it's on (≈ 5.6:1 on light glass) */
+  --usage-track: var(--control); /* the empty part of the usage donut */
+  --usage-low: var(--warn); /* the usage fill at ≤ 20% left */
+  --usage-badge: 14px; /* the gauge badge chip on the Claude and Codex icons (= --np-badge) */
+  --glance-stack-w: 176px; /* the Now stack slot after the clock, fixed in every state */
+  --glance-glyph: 12px; /* calendar and task glyphs in the Now stack (16 px in the vertical tiles) */
+  --glance-card-w: 300px; /* the event and task hover cards */
+  --imp-dot: 4px; /* one of the 5 importance dots in the task card */
+  --glance-fs: var(--fs-small); /* the Now stack's two 11.5 px lines */
+  --glance-tile: 40px; /* the vertical dock's event and task tiles (square, = --icon-hit) */
+  --glance-glyph-tile: 16px; /* the glyph in a vertical tile */
+  --usage-donut: 10px; /* the donut inside the usage badge */
 }
 
 @media (prefers-color-scheme: dark) {
@@ -141,6 +154,7 @@
     --ok: #34c46c;
     --warn: #f5b544;
     --bad: #ff6b5e;
+    --soon: #7fb0ff; /* STYLE "Glances" (≈ 8:1 on dark glass) */
   }
 }
 

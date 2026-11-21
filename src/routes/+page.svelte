@@ -6,7 +6,7 @@
   // width only moves the clip, never the webview (T01 avoided resize flicker).
   // Placement (T14): at rest the capsules are laid out at the backend's anchor (`layoutCapsules`, the backend's rule);
   // while the dock glides the backend owns their window-relative rects and sends them (`dock-placement`, phase `move`).
-  // Slots, in fixed order: clock · apps · now playing · status · search button. Each is owned by one task. They get
+  // Slots, in fixed order: clock · now stack (M3, T23) · apps · now playing · status · search button. Each is owned by one task. They get
   // the orientation through the ORIENTATION_CONTEXT context.
   // T16 (option B, STYLE "Vertical dock"): both layouts stay mounted and laid out, each tree under a fixed orientation
   // (`Oriented`): the bottom dock's row (and its pill) in the main capsule, and the vertical column (apps, media,
@@ -22,6 +22,7 @@
   import NowPlaying from "$lib/dock/NowPlaying.svelte";
   import Status from "$lib/dock/Status.svelte";
   import SearchButton from "$lib/dock/SearchButton.svelte";
+  import NowStack from "$lib/dock/NowStack.svelte";
   import Oriented from "$lib/dock/Oriented.svelte";
   import { installDevMock } from "$lib/dock/devMock";
   import { isDragHandle, pastThreshold, pathOf } from "$lib/dock/dragHandle";
@@ -521,6 +522,7 @@
   <div class="layer dock" bind:this={dockContent} inert={orientation !== "horizontal"}>
     <Oriented orientation="horizontal">
       <Clock />
+      <NowStack />
       <Apps />
       <NowPlaying />
       <Status />
@@ -546,11 +548,13 @@
     </Oriented>
   </div>
 </div>
-<!-- Option B's info island (vertical only): the stacked clock and status. Hidden otherwise. -->
+<!-- Option B's info island (vertical only): the stacked clock, the glance tiles (M3, T23 slot) and status. Hidden
+     otherwise. -->
 <div class="surface island" bind:this={islandEl} oncontextmenu={onContextMenu} role="toolbar" tabindex="-1" style="display: none">
   <div class="layer column" bind:this={infoContent} inert={orientation !== "vertical"} style="opacity: 0">
     <Oriented orientation="vertical">
       <Clock />
+      <NowStack />
       <Status />
     </Oriented>
   </div>

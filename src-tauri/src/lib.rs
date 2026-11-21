@@ -22,16 +22,26 @@
 //! - Display changes (`windows::watch_displays`, and the dock's own scale changes) re-lay the dock out after a
 //!   debounce ([`DISPLAY_DEBOUNCE`]).
 //! - `DRIFTBAR_PLACE_TEST=1`: a debug cycle through the spots, the B pair, the pill and both monitors ([`place_test`]).
+//!
+//! # M3 (T23): the glance seams
+//! Registered here once for M3's wave 2: `google` (`google_`), `glance` (`glance_`), `ai_usage` (`ai_usage_`), `card`
+//! (`card_`, the third window) and `ics` (no commands). The frozen types and commands are in each module's header and
+//! `tasks/handoff/T23.md`. The dock menu's "Connect Google" / "Disconnect Google" follows `google::connected()`.
 
+mod ai_usage;
 mod apps;
 mod autostart;
 mod backdrop;
 mod capture;
+mod card;
 mod config;
 mod dock_state;
 mod drag;
+mod glance;
 mod glide;
+mod google;
 mod hotkey;
+mod ics;
 mod media;
 mod placement;
 mod power;
@@ -110,9 +120,12 @@ impl DockMode {
 const MENU_QUIT_RESTORE: &str = "quit-restore";
 const MENU_AUTOSTART: &str = "autostart-toggle";
 const MENU_AUTO_PLACEMENT: &str = "auto-placement";
+const MENU_GOOGLE: &str = "google-connect";
 
 /// The dock's monitor and spot when the menu opened (T17): the menu event arrives later, after the dock may have moved.
 static MENU_PLACEMENT: Mutex<Option<(String, dock_state::Spot)>> = Mutex::new(None);
+/// Whether Google was connected when the menu opened (T23): the click does what its label said.
+static MENU_GOOGLE_CONNECTED: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
 fn app_info() -> AppInfo {
@@ -317,8 +330,30 @@ fn show_dock_menu(app: AppHandle) -> Result<(), String> {
     *MENU_PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = here.clone();
     let fixed = here.as_ref().and_then(|(m, _)| placement::fixed_spot(&config::placement(), m));
     let auto_item = tauri::menu::CheckMenuItem::with_id(&app, MENU_AUTO_PLACEMENT, drag::menu_label(fixed), here.is_some(), fixed.is_none(), None::<&str>).map_err(|e| e.to_string())?;
-    let menu = Menu::with_items(&app, &[&auto_item, &autostart_item, &quit]).map_err(|e| e.to_string())?;
+    // T23 (SPEC-M3 #1): sign in to Google, or out again.
+    let google_on = google::connected(); // cached state, no I/O (main thread)
+    MENU_GOOGLE_CONNECTED.store(google_on, Ordering::SeqCst);
+    let google_item = MenuItem::with_id(&app, MENU_GOOGLE, google_menu_label(google_on), true, None::<&str>).map_err(|e| e.to_string())?;
+    let menu = Menu::with_items(&app, &[&auto_item, &autostart_item, &google_item, &quit]).map_err(|e| e.to_string())?;
     dock.popup_menu(&menu).map_err(|e| e.to_string())
+}
+
+fn google_menu_label(connected: bool) -> &'static str {
+    if connected { "Disconnect Google" } else { "Connect Google" }
+}
+
+/// The Google item was clicked: connect or disconnect on a worker thread (the sign-in waits for the browser, up to
+/// 30 minutes; the main thread must never block on it).
+fn on_google_click(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let connect = !MENU_GOOGLE_CONNECTED.load(Ordering::SeqCst);
+        let (what, r) = if connect { ("connect", google::connect(&app)) } else { ("disconnect", google::disconnect(&app)) };
+        match r {
+            Ok(()) => taskbar::log(&format!("menu: google {what}")),
+            Err(e) => taskbar::log(&format!("ERROR menu: google {what}: {e}")),
+        }
+    });
 }
 
 /// The Auto placement item was clicked: flip that monitor between auto and fixed-where-it-is.
@@ -449,9 +484,9 @@ type Handler = Box<dyn Fn(Invoke<Wry>) -> bool + Send + Sync>;
 
 /// Command-name prefix → owning module (same order as [`module_handlers`]). No prefix is a prefix of
 /// another, and none matches a core command (both tested).
-const ROUTES: [&str; 10] = ["apps_", "window_list_", "status_", "media_", "autostart_", "runlog_", "search_", "power_", "hotkey_", "placement_"];
+const ROUTES: [&str; 14] = ["apps_", "window_list_", "status_", "media_", "autostart_", "runlog_", "search_", "power_", "hotkey_", "placement_", "google_", "glance_", "ai_usage_", "card_"];
 
-fn module_handlers() -> [Handler; 10] {
+fn module_handlers() -> [Handler; 14] {
     [
         Box::new(apps::handler()),
         Box::new(window_list::handler()),
@@ -463,6 +498,10 @@ fn module_handlers() -> [Handler; 10] {
         Box::new(power::handler()),
         Box::new(hotkey::handler()),
         Box::new(placement::handler()),
+        Box::new(google::handler()),
+        Box::new(glance::handler()),
+        Box::new(ai_usage::handler()),
+        Box::new(card::handler()),
     ]
 }
 
@@ -654,6 +693,8 @@ enum CloseAction {
     Quit,
     /// The search panel: never destroy it (the hotkey couldn't reopen it); reset and hide instead.
     HideSearch,
+    /// The glance card (T23): never destroy it (nothing recreates it); just hide it.
+    HideCard,
     Allow,
 }
 
@@ -661,6 +702,7 @@ fn close_action(label: &str) -> CloseAction {
     match label {
         "dock" => CloseAction::Quit,
         SEARCH => CloseAction::HideSearch,
+        card::WINDOW => CloseAction::HideCard,
         _ => CloseAction::Allow,
     }
 }
@@ -728,6 +770,11 @@ pub fn run() {
             power::init(handle);
             hotkey::init(handle);
             placement::init(handle);
+            google::init(handle);
+            ics::init(handle);
+            glance::init(handle);
+            ai_usage::init(handle);
+            card::init(handle);
             let h = handle.clone();
             windows::watch_displays(move |why| on_display_message(&h, why));
             Ok(())
@@ -739,6 +786,8 @@ pub fn run() {
                     Ok(()) => taskbar::log(&format!("menu: start at sign-in -> {on}")),
                     Err(e) => taskbar::log(&format!("ERROR menu: start at sign-in -> {on}: {e}")),
                 }
+            } else if event.id() == MENU_GOOGLE {
+                on_google_click(app);
             } else if event.id() == MENU_AUTO_PLACEMENT {
                 on_auto_placement_click();
             } else if event.id() == MENU_QUIT_RESTORE {
@@ -754,6 +803,10 @@ pub fn run() {
                     api.prevent_close();
                     taskbar::log("search: close requested (Alt+F4); hiding instead");
                     hide_search_on_close(window.app_handle());
+                }
+                CloseAction::HideCard => {
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
                 CloseAction::Allow => {}
             },
@@ -904,6 +957,7 @@ mod tests {
     fn alt_f4_quits_from_the_dock_and_only_hides_the_search_panel() {
         assert_eq!(close_action("dock"), CloseAction::Quit);
         assert_eq!(close_action("search"), CloseAction::HideSearch);
+        assert_eq!(close_action("card"), CloseAction::HideCard);
         assert_eq!(close_action("anything-else"), CloseAction::Allow);
     }
 
@@ -931,6 +985,16 @@ mod tests {
         assert_eq!(route("window_list_get"), Some(1));
         assert_eq!(route("hotkey_get"), Some(8));
         assert_eq!(route("placement_config"), Some(9));
+        // M3 (T23)
+        for (cmd, i) in [("google_connect", 10), ("google_disconnect", 10), ("glance_get", 11), ("glance_choose_task", 11), ("glance_back_to_auto", 11), ("glance_refresh", 11), ("ai_usage_get", 12), ("card_show", 13), ("card_hide", 13)] {
+            assert_eq!(route(cmd), Some(i), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_google_menu_item_follows_the_connection() {
+        assert_eq!(google_menu_label(false), "Connect Google");
+        assert_eq!(google_menu_label(true), "Disconnect Google");
     }
 
     #[test]

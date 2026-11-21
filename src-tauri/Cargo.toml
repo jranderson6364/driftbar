@@ -28,6 +28,24 @@ tauri-plugin-global-shortcut = "2.4"
 tauri-plugin-autostart = "2.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# M3 (T23, frozen for wave 2: T24 google/ics/glance, T25 ai_usage). Versions and features match the T22 probe.
+# Google OAuth + Calendar/Tasks REST (T24). Blocking client on worker threads; reqwest 0.13's default TLS is rustls
+# (no OpenSSL, no native-tls; `cargo tree -i native-tls` is empty).
+reqwest = { version = "0.13", features = ["blocking", "json", "form", "query"] }
+# The refresh token in Windows Credential Manager, target "Driftbar/google" (T22).
+keyring = { version = "3", features = ["windows-native"] }
+# PKCE S256 (sha2 + base64 url-safe), the code verifier and state (getrandom).
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+# Event times, task due dates, the ranking's "hours until due" (T24); usage reset times (T25).
+chrono = { version = "0.4", features = ["serde"] }
+# `.ics` feeds (T24): icalendar's parser reads VEVENT/VTIMEZONE; rrule expands RRULE/RDATE/EXDATE with real time zones
+# (it brings chrono-tz). icalendar alone doesn't expand recurrences, and `ical` is unmaintained since 2021.
+icalendar = { version = "0.17", default-features = false, features = ["parser"] }
+rrule = "0.14"
+# Codex's `~/.codex/state_5.sqlite` threads table, opened read-only (T25, T21 handoff). Bundled: no system SQLite.
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 # Win32 APIs for the taskbar takeover and the foreground watcher. Renamed so `use win32::...` doesn't
 # clash with our own `windows` module. Same version Tauri already pulls in (no second compile).

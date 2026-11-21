@@ -16,6 +16,10 @@
 //! M2 (T14): the `placement` key, `{ [monitorId]: { mode: "auto" | "fixed", spot } }` ([`placement`],
 //! [`set_monitor_placement`]). `monitorId` is `windows::Monitor::id` (the monitor's device interface path, stable across
 //! restarts). A bad entry is skipped on read, never fatal.
+//!
+//! M3 (T23): the `glance` key, `{ calendars: "visible" | [ids], icsFeeds: [urls], taskOverride: { taskId } | null }`
+//! ([`glance`], [`set_glance`], [`set_task_override`]). Each field is read leniently on its own (a bad one takes its
+//! default and never wipes the others). Feed URLs are secret-like: log them only through [`redact_feed`].
 
 use serde_json::{Map, Value, json};
 use std::io;
@@ -242,6 +246,96 @@ pub(crate) fn set_monitor_placement_at(path: &Path, monitor: &str, entry: Option
     set_many_at(path, &[(PLACEMENT_KEY, value)], guard)
 }
 
+// --- M3 (T23): the `glance` key --------------------------------------------------------------------------------------
+
+pub const GLANCE_KEY: &str = "glance";
+
+/// Which Google calendars count for the next event: the ones shown in Google Calendar (`"visible"`, the default,
+/// DECISIONS #43), or exactly these calendar ids.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Calendars {
+    #[default]
+    Visible,
+    Ids(Vec<String>),
+}
+
+impl serde::Serialize for Calendars {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Calendars::Visible => s.serialize_str("visible"),
+            Calendars::Ids(ids) => ids.serialize(s),
+        }
+    }
+}
+
+/// The task Jason chose in the task card (SPEC-M3 #5); None = auto.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskOverride {
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlanceConfig {
+    pub calendars: Calendars,
+    pub ics_feeds: Vec<String>,
+    pub task_override: Option<TaskOverride>,
+}
+
+/// The `glance` value parsed leniently, field by field: a missing or bad field takes its default.
+pub fn parse_glance(v: Option<&Value>) -> GlanceConfig {
+    let Some(obj) = v.and_then(Value::as_object) else { return GlanceConfig::default() };
+    let calendars = match obj.get("calendars") {
+        Some(Value::Array(a)) => Calendars::Ids(a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
+        _ => Calendars::Visible,
+    };
+    let ics_feeds = obj.get("icsFeeds").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::trim).filter(|u| !u.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+    let task_override = obj.get("taskOverride").and_then(|o| serde_json::from_value::<TaskOverride>(o.clone()).ok()).filter(|o| !o.task_id.is_empty());
+    GlanceConfig { calendars, ics_feeds, task_override }
+}
+
+/// The whole `glance` key.
+#[allow(dead_code)] // wave 2 API (T24)
+pub fn glance() -> GlanceConfig {
+    parse_glance(get(GLANCE_KEY).as_ref())
+}
+
+/// Replaces the whole `glance` key.
+#[allow(dead_code)] // wave 2 API (T24)
+pub fn set_glance(g: &GlanceConfig) -> io::Result<()> {
+    set_many(&[(GLANCE_KEY, serde_json::to_value(g).map_err(io::Error::other)?)])
+}
+
+/// Sets or (None) clears the task override, keeping the other `glance` fields, in one locked read-modify-write.
+#[allow(dead_code)] // wave 2 API (T24)
+pub fn set_task_override(task_id: Option<&str>) -> io::Result<()> {
+    set_task_override_at(&config_path(), task_id)
+}
+
+pub(crate) fn set_task_override_at(path: &Path, task_id: Option<&str>) -> io::Result<()> {
+    let guard = lock();
+    let current = match read_config(path) {
+        ConfigRead::Parsed(v) => v.get(GLANCE_KEY).cloned(),
+        _ => None,
+    };
+    let mut g = parse_glance(current.as_ref());
+    g.task_override = task_id.map(|id| TaskOverride { task_id: id.to_string() });
+    let value = serde_json::to_value(&g).map_err(io::Error::other)?;
+    set_many_at(path, &[(GLANCE_KEY, value)], guard)
+}
+
+/// A feed URL safe for the log: the scheme and host only (`https://example.com/…`). The path and query hold the secret.
+#[allow(dead_code)] // wave 2 API (T24)
+pub fn redact_feed(url: &str) -> String {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Drop any user:password@ in front of the host.
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    if scheme.is_empty() { format!("{host}/…") } else { format!("{scheme}://{host}/…") }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -385,5 +479,40 @@ pub(crate) mod tests {
         assert!(start.elapsed() >= Duration::from_millis(50));
         drop(held);
         assert!(try_lock_on(&own, Duration::from_millis(50)).is_some());
+    }
+
+    #[test]
+    fn the_glance_key_defaults_reads_each_field_leniently_and_round_trips() {
+        assert_eq!(parse_glance(None), GlanceConfig::default());
+        assert_eq!(serde_json::to_value(GlanceConfig::default()).unwrap(), json!({ "calendars": "visible", "icsFeeds": [], "taskOverride": null }));
+        // A bad calendars value never wipes the feeds or the override.
+        let messy = json!({ "calendars": 7, "icsFeeds": ["https://a.example/x.ics", 3, " "], "taskOverride": { "taskId": "t9" } });
+        let g = parse_glance(Some(&messy));
+        assert_eq!(g, GlanceConfig { calendars: Calendars::Visible, ics_feeds: vec!["https://a.example/x.ics".into()], task_override: Some(TaskOverride { task_id: "t9".into() }) });
+        let ids = json!({ "calendars": ["primary", "c2"], "icsFeeds": "nope", "taskOverride": { "taskId": "" } });
+        let g = parse_glance(Some(&ids));
+        assert_eq!(g, GlanceConfig { calendars: Calendars::Ids(vec!["primary".into(), "c2".into()]), ics_feeds: vec![], task_override: None });
+        assert_eq!(parse_glance(Some(&serde_json::to_value(&g).unwrap())), g, "round trip");
+    }
+
+    #[test]
+    fn set_task_override_keeps_the_other_glance_fields_and_keys() {
+        let dir = temp_dir("cfg-glance");
+        let p = dir.join("config.json");
+        std::fs::write(&p, r#"{"version":1,"takeoverActive":true,"glance":{"calendars":["c1"],"icsFeeds":["https://f.example/s.ics"]}}"#).unwrap();
+        set_task_override_at(&p, Some("t1")).unwrap();
+        assert_eq!(get_at(&p, GLANCE_KEY), Some(json!({ "calendars": ["c1"], "icsFeeds": ["https://f.example/s.ics"], "taskOverride": { "taskId": "t1" } })));
+        set_task_override_at(&p, None).unwrap();
+        assert_eq!(parse_glance(get_at(&p, GLANCE_KEY).as_ref()).task_override, None);
+        assert_eq!(get_at(&p, "takeoverActive"), Some(json!(true)), "other keys kept");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn feed_urls_are_redacted_to_scheme_and_host() {
+        assert_eq!(redact_feed("https://canvas.example.edu/feeds/calendars/user_SECRET.ics?x=1"), "https://canvas.example.edu/…");
+        assert_eq!(redact_feed("webcal://u:p@cal.example.com/private-abc/basic.ics"), "webcal://cal.example.com/…");
+        assert_eq!(redact_feed("cal.example.com/secret"), "cal.example.com/…");
+        assert!(!redact_feed("https://h.example/SECRET").contains("SECRET"));
     }
 }
