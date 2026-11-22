@@ -57,7 +57,7 @@ export function usageView(u: AiUsage | undefined, now: number): { badge: UsageBa
   const left = resetSince ? 100 : Math.min(100, Math.max(0, u.leftPct));
   const badge = { pct: Math.round(left), low: left <= 20 };
   if (resetSince) return { badge, line: "About 100% left · reset since last seen" };
-  if (stale) return { badge, line: Number.isFinite(seenAt) ? `Last seen ${ago(now - seenAt)}` : "Last seen a while ago" };
+  if (stale) return { badge, line: `About ${badge.pct}% left · last seen ${Number.isFinite(seenAt) ? ago(now - seenAt) : "a while ago"}` };
   const until = Number.isFinite(resetsAt) ? ` · resets in ${inTime(resetsAt - now)}` : "";
   return { badge, line: `About ${badge.pct}% left${until}` };
 }

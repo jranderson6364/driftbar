@@ -72,7 +72,11 @@
           "identifier": "card",
           "description": "T23: the glance card window (listens to the glance event; app commands need no entry).",
           "windows": ["card"],
-          "permissions": ["core:default", "opener:default"]
+          "permissions": [
+            "core:default",
+            "opener:default",
+            { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://calendar.google.com/*", "app": "chrome" }, { "url": "https://www.google.com/calendar/*", "app": "chrome" }] }
+          ]
         }
       ]
     }

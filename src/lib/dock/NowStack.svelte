@@ -10,7 +10,7 @@
   import { getContext, onMount } from "svelte";
   import { msUntilNextMinute } from "$lib/clock";
   import { minuteChanged } from "./clockFormat";
-  import { dockScaleFor, ORIENTATION_CONTEXT, parseMs, parsePx, type OrientationContext } from "$lib/dockState";
+  import { dockScaleFor, DOCK_HOLD_CONTEXT, ORIENTATION_CONTEXT, parseMs, parsePx, type DockHold, type OrientationContext } from "$lib/dockState";
   import { onPlacement } from "$lib/ipc";
   import { cardHide, cardShow, glanceGet, glanceRefresh, onGlance, type CardKind, type Glance } from "$lib/ipc/glance";
   import { eventLine, NO_GLANCE, taskLine } from "./glance/format";
@@ -31,19 +31,13 @@
   const tk = $derived(taskLine(glance, now));
   const offline = $derived(glance.connected === "offline");
 
-  // The dock's capsule this slot sits in (the main capsule, or the info island in the vertical dock).
-  const surface = () => root?.closest<HTMLElement>(".surface") ?? null;
-  // WORKAROUND (handoff request 1): while the pointer is in the card window, the dock must stay expanded, but its
-  // collapse controller lives in +page.svelte (not T26's). The page's capsules listen for pointerenter/pointerleave, so
-  // the card's enter and leave are replayed on this slot's capsule. Every synthetic enter is paired with a leave.
+  // While the pointer is in the card window the dock stays expanded (+page.svelte's DOCK_HOLD_CONTEXT). Paired calls.
+  const dockHold = getContext<DockHold | undefined>(DOCK_HOLD_CONTEXT);
   let heldOpen = false;
   const hold = (on: boolean) => {
-    const s = surface();
-    if (!s || on === heldOpen) return;
+    if (on === heldOpen) return;
     heldOpen = on;
-    // A real re-entry may arrive before the card's leave: then the dock is hovered for real, so send no leave.
-    if (!on && s.matches(":hover")) return;
-    s.dispatchEvent(new PointerEvent(on ? "pointerenter" : "pointerleave"));
+    dockHold?.hold(on);
   };
 
   let hover: CardHover | null = null;

@@ -276,6 +276,12 @@ export const ORIENTATION_CONTEXT = "driftbar:orientation";
  *  null when horizontal. */
 export type OrientationContext = { readonly current: Orientation; readonly edge?: Edge | null };
 
+/** The context key under which +page.svelte lets a slot hold the dock expanded while the pointer is in another of
+ *  Driftbar's windows (M3: the glance card). `hold(true)` acts like the pointer entering the dock, `hold(false)` like it
+ *  leaving (the collapse delay starts unless the dock itself is hovered). Calls must be paired. */
+export const DOCK_HOLD_CONTEXT = "driftbar:dock-hold";
+export type DockHold = { hold(on: boolean): void };
+
 // --- M2 (T16): the vertical layout ------------------------------------------------------------------------------------
 
 export type Edge = "left" | "right";

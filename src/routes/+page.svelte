@@ -41,6 +41,8 @@
     modeChange,
     ModeSync,
     ORIENTATION_CONTEXT,
+    DOCK_HOLD_CONTEXT,
+    type DockHold,
     parseEase,
     parseMs,
     parsePx,
@@ -89,6 +91,9 @@
       return edge;
     },
   });
+  // M3: a glance card holds the dock expanded while the pointer is in the card window (set once the controller exists).
+  let holdDock = (_on: boolean) => {};
+  setContext<DockHold>(DOCK_HOLD_CONTEXT, { hold: (on) => holdDock(on) });
   let surface: HTMLDivElement;
   let islandEl: HTMLDivElement;
   let dockContent: HTMLDivElement;
@@ -253,6 +258,10 @@
     // start the collapse delay as if the pointer had just left.
     afterMenu = () => {
       if (!surface.matches(":hover") && !islandEl.matches(":hover")) ctrl.leave();
+    };
+    holdDock = (on) => {
+      if (on) ctrl.enter();
+      else if (!dragging && !surface.matches(":hover") && !islandEl.matches(":hover")) ctrl.leave();
     };
 
     // A slot changed size: move the clip to the new size (at rest; a running animation reads it live). Only the current

@@ -51,13 +51,13 @@ describe("usage badge and tooltip (T25)", () => {
     expect(usageView(fresh(10, 2), NOW + 3 * MIN)).toEqual({ badge: { pct: 100, low: false }, line: "About 100% left · reset since last seen" });
   });
 
-  it("stale says when it was last seen", () => {
+  it("stale keeps the number and says when it was last seen", () => {
     const u: AiUsage = { ...fresh(81, 240), stale: true, seenAt: iso(NOW - 4 * 60 * MIN - 5 * MIN) };
-    expect(usageView(u, NOW)).toEqual({ badge: { pct: 81, low: false }, line: "Last seen 4 h ago" });
-    expect(usageView({ ...u, seenAt: iso(NOW - 12 * MIN) }, NOW).line).toBe("Last seen 12 min ago");
-    expect(usageView({ ...u, seenAt: iso(NOW - 50 * 60 * MIN) }, NOW).line).toBe("Last seen 2 d ago");
+    expect(usageView(u, NOW)).toEqual({ badge: { pct: 81, low: false }, line: "About 81% left · last seen 4 h ago" });
+    expect(usageView({ ...u, seenAt: iso(NOW - 12 * MIN) }, NOW).line).toBe("About 81% left · last seen 12 min ago");
+    expect(usageView({ ...u, seenAt: iso(NOW - 50 * 60 * MIN) }, NOW).line).toBe("About 81% left · last seen 2 d ago");
     // Fresh at the poll, over 5 minutes old at hover time.
-    expect(usageView(fresh(50), NOW + 5 * MIN).line).toBe("Last seen 6 min ago");
+    expect(usageView(fresh(50), NOW + 5 * MIN).line).toBe("About 50% left · last seen 6 min ago");
   });
 
   it("matches pins by package family, not by name", () => {

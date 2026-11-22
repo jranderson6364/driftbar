@@ -296,19 +296,17 @@ pub fn parse_glance(v: Option<&Value>) -> GlanceConfig {
 }
 
 /// The whole `glance` key.
-#[allow(dead_code)] // wave 2 API (T24)
 pub fn glance() -> GlanceConfig {
     parse_glance(get(GLANCE_KEY).as_ref())
 }
 
 /// Replaces the whole `glance` key.
-#[allow(dead_code)] // wave 2 API (T24)
+#[allow(dead_code)] // no caller yet: a future settings UI for calendars and feeds
 pub fn set_glance(g: &GlanceConfig) -> io::Result<()> {
     set_many(&[(GLANCE_KEY, serde_json::to_value(g).map_err(io::Error::other)?)])
 }
 
 /// Sets or (None) clears the task override, keeping the other `glance` fields, in one locked read-modify-write.
-#[allow(dead_code)] // wave 2 API (T24)
 pub fn set_task_override(task_id: Option<&str>) -> io::Result<()> {
     set_task_override_at(&config_path(), task_id)
 }
@@ -326,7 +324,6 @@ pub(crate) fn set_task_override_at(path: &Path, task_id: Option<&str>) -> io::Re
 }
 
 /// A feed URL safe for the log: the scheme and host only (`https://example.com/…`). The path and query hold the secret.
-#[allow(dead_code)] // wave 2 API (T24)
 pub fn redact_feed(url: &str) -> String {
     let url = url.trim();
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));

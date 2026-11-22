@@ -7,7 +7,21 @@ import { pinOf, type Anchor, type Orientation } from "$lib/dockState";
 import type { PlacementEvent, Spot } from "$lib/ipc";
 import { GLANCE_EVENT, type Glance, type NextEvent, type TaskView } from "$lib/ipc/glance";
 
-const PINS = ["Browser", "Files", "Code", "Assistant", "Music", "Terminal"].map((name) => ({ id: name.toLowerCase(), name, launch: "", iconPath: null }));
+const PINS = [
+  ...["Browser", "Files", "Code", "Music", "Terminal"].map((name) => ({ id: name.toLowerCase(), name, launch: "", iconPath: null })),
+  // The usage badge matches pins by Store package family (T25 `usageAppFor`), so these ids show it.
+  { id: "Claude_x!Claude", name: "Claude", launch: "", iconPath: null },
+  { id: "OpenAI.Codex_x!App", name: "Codex", launch: "", iconPath: null },
+];
+// `&claude=N&codex=N` set the mock 5-hour % left (default 64 and 15); `&usage=none` makes both unavailable.
+function mockUsage(q: URLSearchParams) {
+  const now = Date.now();
+  const one = (app: "claude" | "codex", def: number) =>
+    q.get("usage") === "none"
+      ? { app, state: "unavailable" }
+      : { app, state: "ok", leftPct: Number(q.get(app) ?? def), resetsAt: new Date(now + 2 * 3600e3).toISOString(), seenAt: new Date(now - 60e3).toISOString(), stale: false, resetSince: false };
+  return [one("claude", 64), one("codex", 15)];
+}
 const win = (hwnd: number, title: string, isForeground = false) => ({ hwnd, title, isForeground, isMinimized: false });
 const GROUPS = [
   { appId: "browser", name: "Browser", iconPath: null, pinned: true, windows: [win(1, "Driftbar - Browser", true)] },
@@ -65,6 +79,8 @@ export function installDevMock(q: URLSearchParams): void {
           return { mode, seq: 0 };
         case "apps_pins":
           return PINS;
+        case "ai_usage_get":
+          return mockUsage(q);
         case "window_list_get":
           return [...GROUPS, ...extra];
         case "status_get":
