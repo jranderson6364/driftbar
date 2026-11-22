@@ -6,6 +6,8 @@
   // reorder (saved to config).
   // T16: vertical, the same items in a column; run dots on the inner side (away from the screen edge), the foreground
   // bar turned to 4 x 12; drag-reorder along the column.
+  // T25: the pinned Claude and Codex icons carry the AI usage gauge badge (STYLE "Glances", B; SPEC-M3 #6) and a second
+  // tooltip line. Matched by the pin's id (usageAppFor), never by window title.
   import { getContext, onMount } from "svelte";
   import { ORIENTATION_CONTEXT, type OrientationContext } from "$lib/dockState";
   import {
@@ -31,6 +33,8 @@
     type AppWindows,
     type DockItem,
   } from "$lib/ipc/apps";
+  import { aiUsageGet, onAiUsage, usageAppFor, usageView, type AiUsage, type UsageApp } from "$lib/ipc/usage";
+  import UsageBadge from "./UsageBadge.svelte";
 
   const o = getContext<OrientationContext | undefined>(ORIENTATION_CONTEXT);
   const vertical = $derived(o?.current === "vertical");
@@ -40,6 +44,13 @@
   let groups = $state<AppWindows[]>([]);
   let icons = $state<Record<string, string | null>>({});
   const view = $derived(dockItems(pins, groups));
+  // AI usage per app, and the time its tooltip text is computed for (set on pointerenter and when a state arrives).
+  let usage = $state<Partial<Record<UsageApp, AiUsage>>>({});
+  let usageNow = $state(Date.now());
+  const usageOf = (item: DockItem) => {
+    const app = usageAppFor(item.id);
+    return app ? usageView(usage[app], usageNow) : null;
+  };
 
   // Load each icon once (blob: URLs, cached in ipc/apps.ts).
   $effect(() => {
@@ -60,6 +71,21 @@
     void windowListGet().then((g) => alive && (groups = g), (e) => console.error("window_list_get", e));
     void onAppsChanged(() => void loadPins()).then((u) => (alive ? unlisten.push(u) : u()));
     void onWindowListChanged((g) => (groups = g)).then((u) => (alive ? unlisten.push(u) : u()));
+    // Subscribe first, then read the last state; an event that arrived meanwhile is newer, so it is kept.
+    void onAiUsage((u) => {
+      usage[u.app] = u;
+      usageNow = Date.now();
+    })
+      .then((u) => (alive ? unlisten.push(u) : u()))
+      .then(() => aiUsageGet())
+      .then(
+        (list) => {
+          if (!alive) return;
+          for (const u of list) usage[u.app] ??= u;
+          usageNow = Date.now();
+        },
+        (e) => console.error("ai_usage_get", e),
+      );
     return () => {
       alive = false;
       unlisten.forEach((u) => u());
@@ -179,11 +205,13 @@
 {#if view.pinned.length + view.running.length > 0}
   <div class="apps" class:v={vertical} class:inner-right={innerRight}>
     {#each view.pinned as item, i (item.id)}
+      {@const u = usageOf(item)}
       <button
         class="app"
         bind:this={pinEls[i]}
-        title={tooltipText(item)}
+        title={u ? `${tooltipText(item)}\n${u.line}` : tooltipText(item)}
         aria-label={item.name}
+        onpointerenter={() => u && (usageNow = Date.now())}
         onclick={() => onClick(item)}
         oncontextmenu={(e) => openMenu(e, item)}
         onpointerdown={(e) => onPointerDown(e, i)}
@@ -192,6 +220,9 @@
         onpointercancel={(e) => endDrag(e, "cancel")}
       >
         {@render icon(item)}
+        {#if u?.badge}
+          <UsageBadge view={u.badge} />
+        {/if}
       </button>
     {/each}
     {#if view.pinned.length > 0 && view.running.length > 0}
