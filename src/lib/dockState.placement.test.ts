@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layoutCapsules, lerpShapes, pinnedStyle, pinOf, sameShapes, SeqGate, VERTICAL_FULL, VERTICAL_PILL, type Anchor } from "./dockState";
+import { columnMax, layoutCapsules, lerpShapes, pinnedStyle, pinOf, sameShapes, SeqGate, VERTICAL_FULL, VERTICAL_PILL, type Anchor } from "./dockState";
 
 // The same fixtures as src-tauri/src/glide.rs `layout_rule_fixtures`: the two copies of the layout rule can't drift.
 describe("layoutCapsules (twin of glide.rs layout)", () => {
@@ -8,18 +8,40 @@ describe("layoutCapsules (twin of glide.rs layout)", () => {
     expect(layoutCapsules(a, { main: { w: 900, h: 56 } })).toEqual({ main: { x: 352.5, y: 714, w: 900, h: 56 }, island: null });
   });
   it("right edge: option B's pair, island 8 px above the main capsule", () => {
-    const a: Anchor = { x: 1597, y: 481.5, h: "end", v: "center" };
+    const a: Anchor = { x: 1597, y: 389, h: "end", v: "center" }; // T27: the pair's centre
     expect(layoutCapsules(a, VERTICAL_FULL)).toEqual({ main: { x: 1541, y: 193, w: 56, h: 577 }, island: { x: 1541, y: 8, w: 56, h: 177 } });
   });
-  it("left edge: the vertical pill at the main capsule's centre; a negative gap tucks the island in", () => {
-    const a: Anchor = { x: 8, y: 481.5, h: "start", v: "center" };
-    expect(layoutCapsules(a, VERTICAL_PILL).main).toEqual({ x: 8, y: 425.5, w: 28, h: 112 });
+  it("left edge: no island, the main capsule's centre; a negative gap tucks the island in", () => {
+    const a: Anchor = { x: 8, y: 389, h: "start", v: "center" };
+    expect(layoutCapsules(a, VERTICAL_PILL).main).toEqual({ x: 8, y: 333, w: 28, h: 112 });
     const grow = { main: { w: 56, h: 300 }, island: { w: 40, h: 40 }, gap: -20 };
-    expect(layoutCapsules(a, grow).island).toEqual({ x: 8, y: 311.5, w: 40, h: 40 });
+    // The pair is 300 + 20 tall (the island reaches 20 above the main capsule): top 229, main at 249.
+    expect(layoutCapsules(a, grow).main).toEqual({ x: 8, y: 249, w: 56, h: 300 });
+    expect(layoutCapsules(a, grow).island).toEqual({ x: 8, y: 229, w: 40, h: 40 });
     expect(layoutCapsules(a, { main: { w: 500, h: 56 }, island: { w: 0, h: 0 } }).island).toBeNull();
   });
   it("top left", () => {
     expect(layoutCapsules({ x: 8, y: 8, h: "start", v: "start" }, { main: { w: 500, h: 56 } }).main).toEqual({ x: 8, y: 8, w: 500, h: 56 });
+  });
+});
+
+// T27 bug 1: a vertical-centre anchor (the side spots) is the pair's centre, so M3's taller island (295 with the glance
+// tiles, not M2's 177) can't leave the top of the box. glide.rs `the_vertical_pair_is_centred_and_stays_in_the_box`
+// checks the same cases.
+describe("the vertical pair (T27)", () => {
+  it("is centred on the anchor and stays inside the box at k 1 and 0.8, up to the column cap", () => {
+    const box = 778; // glide.rs box_logical: PAIR_H 762 + 2 x BOX_PAD
+    const a: Anchor = { x: 64, y: box / 2, h: "end", v: "center" }; // glide.rs anchor_in_box
+    for (const k of [1, 0.8]) {
+      const island = 295 * k;
+      const gap = 8 * k;
+      for (const main of [400, columnMax(box, island, gap)]) {
+        const r = layoutCapsules(a, { main: { w: 56 * k, h: main }, island: { w: 56 * k, h: island }, gap, reach: island + gap });
+        expect(r.island!.y, `k ${k}, main ${main}: island top`).toBeGreaterThanOrEqual(0);
+        expect(r.main.y + r.main.h, `k ${k}, main ${main}: main bottom`).toBeLessThanOrEqual(box);
+        expect((r.island!.y + r.main.y + r.main.h) / 2).toBeCloseTo(box / 2, 9);
+      }
+    }
   });
 });
 

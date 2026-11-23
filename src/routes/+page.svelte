@@ -122,10 +122,10 @@
     const gap = tokPx("--island-gap", ISLAND_GAP);
     // DECISIONS #37: the per-monitor dock scale `k`. The layers are drawn at `k` (a CSS scale about their centre, so
     // the slots lay out and measure as at 1) and every size reported to the backend is the measured size times `k`.
-    const scaleHidpi = parseFloat(tok("--dock-scale-hidpi"));
-    const scaleDpr = parseFloat(tok("--dock-scale-dpr"));
+    const screenShare = parseFloat(tok("--dock-screen-share"));
     let k = 1;
-    const kNow = () => dockScaleFor(window.devicePixelRatio, scaleHidpi, scaleDpr);
+    // T27: from the monitor's height (screen.height follows the window to another monitor, even one at the same DPI).
+    const kNow = () => dockScaleFor(window.screen.height, dockH, screenShare);
     /** Re-reads the scale (the window's monitor may have changed); true if it changed. */
     const rescale = () => {
       const next = kNow();
@@ -134,12 +134,24 @@
       document.documentElement.style.setProperty("--dock-k", String(k));
       return true;
     };
+    // T27: the info island's laid-out height (unscaled), even in the pill, where the island is hidden: the pill reports
+    // the full pair's reach so it sits where the full main capsule will. Hidden, it is shown for one synchronous layout
+    // read and hidden again (never painted).
+    const islandContentH = () => {
+      let h = infoContent.offsetHeight;
+      if (!h && islandEl.style.display === "none") {
+        islandEl.style.display = "";
+        h = infoContent.offsetHeight;
+        islandEl.style.display = "none";
+      }
+      return h || VERTICAL_FULL.island!.h;
+    };
     const vertical = (mode: Mode): DockShapes =>
       verticalShapes(mode, {
         width: vw * k,
         pillWidth: pillVw * k,
         mainH: (dockV.offsetHeight || VERTICAL_FULL.main.h) * k,
-        islandH: (infoContent.offsetHeight || VERTICAL_FULL.island!.h) * k,
+        islandH: islandContentH() * k,
         pillH: (pillV.offsetHeight || VERTICAL_PILL.main.h) * k,
         gap: gap * k,
       });
@@ -280,7 +292,7 @@
     const fitColumn = (ev: PlacementEvent) => {
       if (ev.orientation !== "vertical") return;
       // In the column's own (unscaled) px: the budget is in window px, the column is drawn at `k`.
-      const max = `${columnMax(ev.boxHeight, (infoContent.offsetHeight || VERTICAL_FULL.island!.h) * k, gap * k) / k}px`;
+      const max = `${columnMax(ev.boxHeight, islandContentH() * k, gap * k) / k}px`;
       if (dockV.style.maxHeight !== max) dockV.style.maxHeight = max;
     };
     const settle = (ev: PlacementEvent) => {

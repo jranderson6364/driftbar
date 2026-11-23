@@ -117,11 +117,11 @@
      and tokens.test.ts checks the two agree. */
   --t-place-cooldown: 3000ms;
   --t-monitor-follow: 1500ms;
-  /* Per-monitor dock scale (DECISIONS #37): on a monitor whose scaling (devicePixelRatio) is at least
-     --dock-scale-dpr, the whole dock (contents and every size reported to the backend) is drawn at --dock-scale-hidpi;
-     elsewhere at 1. Jason's monitors: m0 1080p at 100% -> 1.0, m1 2880x1800 at 175% -> 0.8. Tune by eye. */
-  --dock-scale-hidpi: 0.8;
-  --dock-scale-dpr: 1.5;
+  /* Per-monitor dock scale (T27, replacing DECISIONS #37's fixed 0.8 at >= 1.5 scaling): the whole dock (contents and
+     every size reported to the backend) is drawn at the scale that makes --dock-h this share of the monitor's height,
+     never above 1 (dockScaleFor). Jason's monitors: m0, the 27-inch 1080p at 100% -> 0.85 (was 1); m1, the 2880x1800
+     laptop at 175% -> 0.81 (was 0.8). Tune by eye: a bigger share is a bigger dock everywhere. */
+  --dock-screen-share: 0.044;
   /* Glances (M3, STYLE "Glances", DECISIONS #41; values from tasks/handoff/T20.md "Proposed tokens", T23). */
   --soon: #1f5fcf; /* the event line from 10 min before and while it's on (≈ 5.6:1 on light glass) */
   --usage-track: var(--control); /* the empty part of the usage donut */

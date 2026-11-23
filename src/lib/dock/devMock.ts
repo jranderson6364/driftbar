@@ -45,8 +45,8 @@ export function installDevMock(q: URLSearchParams): void {
     orientation === "horizontal"
       ? { x: w / 2, y: h - 12, h: "center", v: "end" }
       : spot === "left-middle"
-        ? { x: 12, y: h / 2 + 92.5, h: "start", v: "center" }
-        : { x: w - 12, y: h / 2 + 92.5, h: "end", v: "center" };
+        ? { x: 12, y: h / 2, h: "start", v: "center" }
+        : { x: w - 12, y: h / 2, h: "end", v: "center" };
   const layout: PlacementEvent = {
     seq: 1,
     phase: "layout",

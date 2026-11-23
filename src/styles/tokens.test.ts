@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 // Read from disk: vitest stubs CSS imports (even ?raw) to "" unless css processing is on in vite.config.ts.
 // @ts-expect-error no @types/node in this project (same as vite.config.ts)
 import { readFileSync } from "node:fs";
-import { parseMs, parsePx } from "$lib/dockState";
+import { dockScaleFor, parseMs, parsePx } from "$lib/dockState";
 import { formatDate, formatTime } from "$lib/clock";
 import { formatShortDate } from "$lib/dock/clockFormat";
 const css: string = readFileSync(new URL("./tokens.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -146,10 +146,16 @@ describe("tokens.css (T16, option B)", () => {
     expect(parsePx(light["--icon-hit"])).toBe(40);
     expect(parsePx(light["--group-gap"])).toBeLessThan(14);
     expect(parsePx(light["--icon-gap"])).toBeLessThan(8);
-    const scale = Number(light["--dock-scale-hidpi"]);
-    expect(scale).toBeGreaterThan(0.5);
-    expect(scale).toBeLessThanOrEqual(1);
-    expect(Number(light["--dock-scale-dpr"])).toBeGreaterThan(1);
+    // T27: the dock scale is a share of the monitor's height; on Jason's two monitors (1080 and 1029 CSS px tall) it
+    // lands between 0.75 and 1, so the dock shrinks a little on both and the text stays readable.
+    const share = Number(light["--dock-screen-share"]);
+    for (const screenH of [1080, 1800 / 1.75]) {
+      const k = dockScaleFor(screenH, parsePx(light["--dock-h"]), share);
+      expect(k).toBeGreaterThan(0.75);
+      expect(k).toBeLessThan(1);
+    }
+    expect(light["--dock-scale-hidpi"]).toBeUndefined(); // DECISIONS #37's fixed step is gone
+    expect(light["--dock-scale-dpr"]).toBeUndefined();
   });
 
   it("the compact now playing slot holds previous, play-pause and next (DECISIONS #38)", () => {

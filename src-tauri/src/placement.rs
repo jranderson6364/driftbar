@@ -87,6 +87,7 @@ pub fn spot_capsules(m: &Monitor, spot: Spot, horizontal: (f64, f64)) -> Vec<Rec
             main: Size { w: MAIN_V.0 * s, h: MAIN_V.1 * s },
             island: Some(Size { w: ISLAND.0 * s, h: ISLAND.1 * s }),
             gap: Some(ISLAND_GAP * s),
+            reach: None,
         },
     };
     crate::glide::layout(&crate::glide::spot_anchor(m, spot, crate::glide::DEFAULT_OFFSET), &shapes).capsules()

@@ -215,8 +215,11 @@ export type Anchor = { x: number; y: number; h: Align; v: Align };
 export type CapsuleSize = { w: number; h: number };
 export type CapsuleRect = { x: number; y: number; w: number; h: number };
 /** What the page reports with `setDockShapes`: the main capsule, the info island (option B, vertical only) and the gap
- *  between them (default `ISLAND_GAP`; smaller or negative while the island grows out of the main capsule). */
-export type DockShapes = { main: CapsuleSize; island?: CapsuleSize | null; gap?: number };
+ *  between them (default `ISLAND_GAP`; smaller or negative while the island grows out of the main capsule). T27:
+ *  `reach`, how far the full pair reaches above the main capsule (the full island plus gap), sent in the vertical pill
+ *  too, so a side spot centres the full pair and the main capsule stays put through the expand; when absent, the
+ *  shape's own island plus gap (glide.rs `Shapes::reach`). */
+export type DockShapes = { main: CapsuleSize; island?: CapsuleSize | null; gap?: number; reach?: number };
 export type DockRects = { main: CapsuleRect; island: CapsuleRect | null };
 
 /** STYLE "Vertical dock" reference sizes (logical px), used until T16's vertical layout measures its own. The tokens
@@ -229,11 +232,15 @@ const aligned = (at: number, len: number, a: Align) => (a === "start" ? at : a =
 
 /** The layout rule shared with the backend (glide.rs `layout`, same fixtures in both test suites): the main capsule
  *  aligned to the anchor on both axes; the island aligned the same way across, its bottom edge `gap` above the main
- *  capsule's top. An island under 1 px is none. */
+ *  capsule's top. An island under 1 px is none. T27: a vertical-centre anchor (the side spots) is the full pair's
+ *  centre: the main capsule's centre sits half the pair's reach (`reach`, else the island plus gap) below it. */
 export function layoutCapsules(a: Anchor, s: DockShapes): DockRects {
-  const main = { x: aligned(a.x, s.main.w, a.h), y: aligned(a.y, s.main.h, a.v), w: s.main.w, h: s.main.h };
-  const i = s.island;
-  const island = i && i.w >= 1 && i.h >= 1 ? { x: aligned(a.x, i.w, a.h), y: main.y - (s.gap ?? ISLAND_GAP) - i.h, w: i.w, h: i.h } : null;
+  const gap = s.gap ?? ISLAND_GAP;
+  const i = s.island && s.island.w >= 1 && s.island.h >= 1 ? s.island : null;
+  const above = s.reach ?? (i ? i.h + gap : 0);
+  const y = a.v === "center" ? a.y + above / 2 - s.main.h / 2 : aligned(a.y, s.main.h, a.v);
+  const main = { x: aligned(a.x, s.main.w, a.h), y, w: s.main.w, h: s.main.h };
+  const island = i ? { x: aligned(a.x, i.w, a.h), y: main.y - gap - i.h, w: i.w, h: i.h } : null;
   return { main, island };
 }
 
@@ -260,12 +267,15 @@ export function lerpShapes(from: DockShapes, to: DockShapes, e: number): DockSha
   const size = (a: CapsuleSize, b: CapsuleSize) => ({ w: l(a.w, b.w), h: l(a.h, b.h) });
   const none = { w: 0, h: 0 };
   const island = from.island || to.island ? size(from.island ?? none, to.island ?? none) : null;
-  return { main: size(from.main, to.main), island, gap: l(from.gap ?? ISLAND_GAP, to.gap ?? ISLAND_GAP) };
+  const out: DockShapes = { main: size(from.main, to.main), island, gap: l(from.gap ?? ISLAND_GAP, to.gap ?? ISLAND_GAP) };
+  // T27: the pair's reach rides along (the same at both ends of a pill <-> dock morph, so the main capsule stays put).
+  if (from.reach !== undefined || to.reach !== undefined) out.reach = l(from.reach ?? to.reach!, to.reach ?? from.reach!);
+  return out;
 }
 
 export function sameShapes(a: DockShapes, b: DockShapes): boolean {
   const eq = (x?: CapsuleSize | null, y?: CapsuleSize | null) => (!x && !y) || (!!x && !!y && x.w === y.w && x.h === y.h);
-  return eq(a.main, b.main) && eq(a.island, b.island) && (a.gap ?? ISLAND_GAP) === (b.gap ?? ISLAND_GAP);
+  return eq(a.main, b.main) && eq(a.island, b.island) && (a.gap ?? ISLAND_GAP) === (b.gap ?? ISLAND_GAP) && a.reach === b.reach;
 }
 
 /** The Svelte context key under which +page.svelte publishes `{ current: Orientation }` (reactive) to the dock slots
@@ -318,10 +328,14 @@ export function modeChange(teleporting: boolean): "animate" | "snap" {
   return teleporting ? "snap" : "animate";
 }
 
-/** The per-monitor dock scale (DECISIONS #37): `hidpi` on a monitor at `fromDpr` scaling or more, else 1. The page
- *  reads the dock window's devicePixelRatio, which is its monitor's scaling. */
-export function dockScaleFor(dpr: number, hidpi: number, fromDpr: number): number {
-  return hidpi > 0 && fromDpr > 0 && dpr >= fromDpr - 1e-6 ? hidpi : 1;
+/** The per-monitor dock scale (T27, replacing DECISIONS #37's fixed 0.8 at >= 1.5 scaling): the dock, `dockH` CSS px
+ *  tall at scale 1, takes `share` of its monitor's height (`screenH`, CSS px: the page reads `screen.height` of the
+ *  dock window's monitor), and never more than full size. So it looks the same size next to the screen on every
+ *  monitor (Jason's: the 27-inch 1080p at 100% -> 0.85, the 2880x1800 laptop at 175% -> 0.81). A missing token or an
+ *  unknown screen leaves it at 1. */
+export function dockScaleFor(screenH: number, dockH: number, share: number): number {
+  if (!(screenH > 0 && dockH > 0 && share > 0)) return 1;
+  return Math.min(1, (share * screenH) / dockH);
 }
 
 /** The tallest the main capsule may be so option B's pair fits the window box (T14: the pair is at most
@@ -333,10 +347,12 @@ export function columnMax(boxHeight: number, islandH: number, gap: number): numb
 
 /** The vertical shapes (option B) from the measured column heights: the pair when full; the main capsule alone as the
  *  pill, with a zero-height island of the pill's width and no gap, so the expand grows the island out of the main
- *  capsule's top edge and opens the gap as it moves up (`lerpShapes`; an island under 1 px is none). */
+ *  capsule's top edge and opens the gap as it moves up (`lerpShapes`; an island under 1 px is none). Both carry the full
+ *  pair's reach (T27), so the pill sits where the full main capsule will and the pair is centred. */
 export function verticalShapes(mode: Mode, m: { width: number; pillWidth: number; mainH: number; islandH: number; pillH: number; gap: number }): DockShapes {
-  if (mode === "full") return { main: { w: m.width, h: m.mainH }, island: { w: m.width, h: m.islandH }, gap: m.gap };
-  return { main: { w: m.pillWidth, h: m.pillH }, island: { w: m.pillWidth, h: 0 }, gap: 0 };
+  const reach = m.islandH + m.gap;
+  if (mode === "full") return { main: { w: m.width, h: m.mainH }, island: { w: m.width, h: m.islandH }, gap: m.gap, reach };
+  return { main: { w: m.pillWidth, h: m.pillH }, island: { w: m.pillWidth, h: 0 }, gap: 0, reach };
 }
 
 /** Latest-wins filter for `dock-placement` events (their `seq` grows with every event). */

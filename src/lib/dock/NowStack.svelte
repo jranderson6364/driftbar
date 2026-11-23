@@ -52,8 +52,8 @@
     const css = getComputedStyle(document.documentElement);
     const delay = parseMs(css.getPropertyValue("--t-collapse-delay").trim()) || 300;
     const offset = parsePx(css.getPropertyValue("--dock-offset").trim()) || 12;
-    const scaleHidpi = parseFloat(css.getPropertyValue("--dock-scale-hidpi"));
-    const scaleDpr = parseFloat(css.getPropertyValue("--dock-scale-dpr"));
+    const screenShare = parseFloat(css.getPropertyValue("--dock-screen-share"));
+    const dockH = parsePx(css.getPropertyValue("--dock-h").trim());
     hover = new CardHover(delay, {
       show: (kind, anchor) => {
         cardShow(kind, anchor).catch((e) => console.warn("card_show:", e));
@@ -116,7 +116,7 @@
     };
     // The dock's monitor's work area at the dock scale the page draws at (+page.svelte's rule); re-checked when the
     // window resizes and whenever the dock lands (it may have moved to another monitor).
-    const refit = () => (fits = tilesFit(window.screen.availHeight, offset, dockScaleFor(window.devicePixelRatio, scaleHidpi, scaleDpr)));
+    const refit = () => (fits = tilesFit(window.screen.availHeight, offset, dockScaleFor(window.screen.height, dockH, screenShare)));
     schedule();
     refit();
     document.addEventListener("visibilitychange", recheck);

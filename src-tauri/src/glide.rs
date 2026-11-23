@@ -57,8 +57,9 @@ use serde::{Deserialize, Serialize};
 pub const GLIDE_MS: f64 = 350.0;
 /// `--ease-morph` in tokens.css.
 pub const EASE: (f64, f64, f64, f64) = (0.3, 0.7, 0.4, 1.0);
-/// Option B's reference sizes, logical px (STYLE "Vertical dock"). The page reports the real sizes; these place the
-/// pair and size the box until it does.
+/// Option B's reference sizes, logical px (STYLE "Vertical dock"). The page reports the real sizes, and `layout`
+/// centres those (T27); these only size the box and decide whether the pair fits a monitor (`pair_fits`), with the
+/// page capping its column to the box (`columnMax`) and dropping the glance tiles first (fit.ts).
 pub const ISLAND: (f64, f64) = (56.0, 177.0);
 pub const ISLAND_GAP: f64 = 8.0;
 pub const MAIN_V: (f64, f64) = (56.0, 577.0);
@@ -275,15 +276,20 @@ pub struct Shapes {
     pub island: Option<Size>,
     #[serde(default)]
     pub gap: Option<f64>,
+    /// T27: how far the full pair reaches above the main capsule (the full island plus its gap), sent in the pill too,
+    /// so a side spot centres the full pair and the main capsule stays put through the expand. `None`: this shape's
+    /// own island plus gap.
+    #[serde(default)]
+    pub reach: Option<f64>,
 }
 
 impl Shapes {
     pub fn one(w: f64, h: f64) -> Shapes {
-        Shapes { main: Size { w, h }, island: None, gap: None }
+        Shapes { main: Size { w, h }, island: None, gap: None, reach: None }
     }
     /// Option B's reference pair.
     pub fn pair() -> Shapes {
-        Shapes { main: Size { w: MAIN_V.0, h: MAIN_V.1 }, island: Some(Size { w: ISLAND.0, h: ISLAND.1 }), gap: None }
+        Shapes { main: Size { w: MAIN_V.0, h: MAIN_V.1 }, island: Some(Size { w: ISLAND.0, h: ISLAND.1 }), gap: None, reach: None }
     }
 }
 
@@ -296,14 +302,23 @@ fn aligned(at: f64, len: f64, a: Align) -> f64 {
 }
 
 /// The layout rule (the page has the same one): the main capsule aligned to the anchor on both axes; the island
-/// aligned the same way across, its bottom edge `gap` above the main capsule's top.
+/// aligned the same way across, its bottom edge `gap` above the main capsule's top. T27: a vertical-centre anchor (the
+/// side spots) is the centre of the full pair, with the sizes the page reports: the main capsule's centre sits half the
+/// pair's reach (`reach`, else the island plus gap) below it. So a taller island (M3's glance tiles: 295, not M2's 177)
+/// never leaves the box, and the pill, which reports the full reach, sits where the full main capsule will.
 pub fn layout(a: &Anchor, s: &Shapes) -> Shape {
-    let main = Rect::new(aligned(a.x, s.main.w, a.h), aligned(a.y, s.main.h, a.v), s.main.w, s.main.h);
+    let gap = s.gap.unwrap_or(ISLAND_GAP);
     // An island under 1 px (one that is growing out of nothing) is no island: no 1 px region, no clip.
-    let island = s.island.filter(|i| i.w >= 1.0 && i.h >= 1.0).map(|i| {
-        let gap = s.gap.unwrap_or(ISLAND_GAP);
-        Rect::new(aligned(a.x, i.w, a.h), main.y - gap - i.h, i.w, i.h)
-    });
+    let island = s.island.filter(|i| i.w >= 1.0 && i.h >= 1.0);
+    // How far the full pair reaches above the main capsule; the pair is centred, so the main capsule's centre sits
+    // half that below the anchor.
+    let above = s.reach.unwrap_or_else(|| island.map_or(0.0, |i| i.h + gap));
+    let main_y = match a.v {
+        Align::Center => a.y + above / 2.0 - s.main.h / 2.0,
+        v => aligned(a.y, s.main.h, v),
+    };
+    let main = Rect::new(aligned(a.x, s.main.w, a.h), main_y, s.main.w, s.main.h);
+    let island = island.map(|i| Rect::new(aligned(a.x, i.w, a.h), main.y - gap - i.h, i.w, i.h));
     Shape { main, island }
 }
 
@@ -313,8 +328,8 @@ pub fn spot_anchor(m: &Monitor, spot: Spot, offset: f64) -> Anchor {
     let o = offset * s;
     let (left, mid, right) = (wa.x + o, wa.cx(), wa.right() - o);
     let (bottom, top) = (wa.bottom() - o, wa.y + o);
-    // The main capsule's centre for a pair centred in the work area.
-    let side_y = wa.cy() + (ISLAND.1 + ISLAND_GAP) / 2.0 * s;
+    // The pair's centre (T27: `layout` centres the real pair on it), the work area's centre.
+    let side_y = wa.cy();
     let (x, h, y, v) = match spot {
         Spot::BottomLeft => (left, Align::Start, bottom, Align::End),
         Spot::BottomMiddle => (mid, Align::Center, bottom, Align::End),
@@ -406,7 +421,7 @@ pub fn max_capsule_width(box_l: (f64, f64)) -> f64 {
 }
 
 /// Where the anchor sits inside the rest box, logical px: `BOX_PAD` from the edge it aligns to, centred otherwise
-/// (the side spots' main capsule sits lower by half the island + gap, so the pair is centred in the box).
+/// (a side spot's anchor is the pair's centre, T27, so the pair is centred in the box).
 pub fn anchor_in_box(box_l: (f64, f64), h: Align, v: Align) -> (f64, f64) {
     let x = match h {
         Align::Start => BOX_PAD,
@@ -415,7 +430,7 @@ pub fn anchor_in_box(box_l: (f64, f64), h: Align, v: Align) -> (f64, f64) {
     };
     let y = match v {
         Align::Start => BOX_PAD,
-        Align::Center => box_l.1 / 2.0 + (ISLAND.1 + ISLAND_GAP) / 2.0,
+        Align::Center => box_l.1 / 2.0,
         Align::End => box_l.1 - BOX_PAD,
     };
     (x, y)
@@ -1712,19 +1727,74 @@ mod tests {
     fn layout_rule_fixtures() {
         let bottom = Anchor { x: 802.5, y: 770.0, h: Align::Center, v: Align::End };
         assert_eq!(layout(&bottom, &dock(900.0)), Shape::one(r(352.5, 714.0, 900.0, 56.0)));
-        let right = Anchor { x: 1597.0, y: 481.5, h: Align::End, v: Align::Center };
+        let right = Anchor { x: 1597.0, y: 389.0, h: Align::End, v: Align::Center };
         let pair = layout(&right, &Shapes::pair());
         assert_eq!(pair.main, r(1541.0, 193.0, 56.0, 577.0));
         assert_eq!(pair.island, Some(r(1541.0, 8.0, 56.0, 177.0)));
-        let left = Anchor { x: 8.0, y: 481.5, h: Align::Start, v: Align::Center };
+        let left = Anchor { x: 8.0, y: 389.0, h: Align::Start, v: Align::Center };
         let pill = layout(&left, &Shapes::one(PILL_V.0, PILL_V.1));
-        assert_eq!(pill, Shape::one(r(8.0, 425.5, 28.0, 112.0)));
-        let grow = Shapes { main: Size { w: 56.0, h: 300.0 }, island: Some(Size { w: 40.0, h: 40.0 }), gap: Some(-20.0) };
-        assert_eq!(layout(&left, &grow).island, Some(r(8.0, 331.5 + 20.0 - 40.0, 40.0, 40.0)));
+        assert_eq!(pill, Shape::one(r(8.0, 333.0, 28.0, 112.0)), "no island: the main capsule's centre");
+        let grow = Shapes { main: Size { w: 56.0, h: 300.0 }, island: Some(Size { w: 40.0, h: 40.0 }), gap: Some(-20.0), reach: None };
+        // The pair is 300 + 20 tall (the island reaches 20 above the main capsule): top 229, main at 249.
+        assert_eq!(layout(&left, &grow).main, r(8.0, 249.0, 56.0, 300.0));
+        assert_eq!(layout(&left, &grow).island, Some(r(8.0, 229.0, 40.0, 40.0)));
         let tiny = Shapes { island: Some(Size { w: 0.0, h: 0.0 }), ..dock(500.0) };
         assert_eq!(layout(&left, &tiny).island, None, "a 0 x 0 island is none");
         let top = Anchor { x: 8.0, y: 8.0, h: Align::Start, v: Align::Start };
         assert_eq!(layout(&top, &dock(500.0)), Shape::one(r(8.0, 8.0, 500.0, 56.0)));
+    }
+
+    /// T27 bug 1: a side spot's anchor is the pair's centre, and the layout centres the real pair on it (M3's island
+    /// with the glance tiles is 295, not M2's 177). So the island never leaves the top of the box, at k 1 or 0.8, up
+    /// to the page's column cap (`columnMax` in src/lib/dockState.ts); the TS twin checks the same cases.
+    #[test]
+    fn the_vertical_pair_is_centred_and_stays_in_the_box() {
+        let box_l = (MAIN_V.0 + 2.0 * BOX_PAD, PAIR_H + 2.0 * BOX_PAD);
+        assert_eq!(box_l.1, 778.0);
+        for h in [Align::Start, Align::End] {
+            let (ax, ay) = anchor_in_box(box_l, h, Align::Center);
+            let a = Anchor { x: ax, y: ay, h, v: Align::Center };
+            for k in [1.0, 0.8] {
+                let (island, gap) = (295.0 * k, ISLAND_GAP * k);
+                let cap = box_l.1 - 2.0 * BOX_PAD - island - gap; // columnMax
+                for main in [400.0, cap] {
+                    let s = Shapes { main: Size { w: 56.0 * k, h: main }, island: Some(Size { w: 56.0 * k, h: island }), gap: Some(gap), reach: Some(island + gap) };
+                    let l = layout(&a, &s);
+                    let i = l.island.expect("an island");
+                    assert!(i.y >= -1e-9, "k {k}, main {main}: island top {}", i.y);
+                    assert!(l.main.bottom() <= box_l.1 + 1e-9, "k {k}, main {main}: main bottom {}", l.main.bottom());
+                    assert!(((i.y + l.main.bottom()) / 2.0 - box_l.1 / 2.0).abs() < 1e-9, "k {k}, main {main}: centred");
+                }
+            }
+        }
+        // On the screen: the M3 pair at a side spot is centred in the work area on both of Jason's monitors.
+        for (m, k) in [(m0(), 1.0), (m1(), 0.8)] {
+            let s = Shapes { main: Size { w: 56.0 * k, h: 400.0 }, island: Some(Size { w: 56.0 * k, h: 295.0 * k }), gap: Some(ISLAND_GAP * k), reach: Some((295.0 + ISLAND_GAP) * k) };
+            let (f, _) = rest_frame(&m, Spot::RightMiddle, OFF, box_logical(&[m0(), m1()], OFF), DOCK_H, &s);
+            let i = f.shape.island.expect("an island");
+            let (top, bottom) = (i.y + f.window.y, f.shape.main.bottom() + f.window.y);
+            assert!(i.y >= 0.0, "{}: island top {} in the window", m.id, i.y);
+            assert!(((top + bottom) / 2.0 - m.work.cy()).abs() <= 1.0, "{}: pair centre {} vs work-area centre {}", m.id, (top + bottom) / 2.0, m.work.cy());
+        }
+    }
+
+    /// T27 (B): the pill reports the full pair's reach, so the main capsule's centre is the same in the pill and the
+    /// full dock (the island grows out of the pill; the main capsule doesn't slide), at k 1 and 0.8.
+    #[test]
+    fn the_main_capsule_stays_put_between_the_vertical_pill_and_the_full_dock() {
+        let box_l = (MAIN_V.0 + 2.0 * BOX_PAD, PAIR_H + 2.0 * BOX_PAD);
+        let (ax, ay) = anchor_in_box(box_l, Align::End, Align::Center);
+        let a = Anchor { x: ax, y: ay, h: Align::End, v: Align::Center };
+        for k in [1.0, 0.8] {
+            let reach = Some((295.0 + ISLAND_GAP) * k);
+            let full = Shapes { main: Size { w: 56.0 * k, h: 400.0 }, island: Some(Size { w: 56.0 * k, h: 295.0 * k }), gap: Some(ISLAND_GAP * k), reach };
+            // dockState.ts verticalShapes("pill"): a zero-height island of the pill's width, no gap, the full reach.
+            let pill = Shapes { main: Size { w: 28.0 * k, h: 54.0 * k }, island: Some(Size { w: 28.0 * k, h: 0.0 }), gap: Some(0.0), reach };
+            let (f, p) = (layout(&a, &full), layout(&a, &pill));
+            assert_eq!(p.island, None, "k {k}: the pill has no island");
+            assert!((f.main.cy() - p.main.cy()).abs() < 1e-9, "k {k}: main centre {} (full) vs {} (pill)", f.main.cy(), p.main.cy());
+            assert_eq!(f.main.right(), p.main.right(), "k {k}: same screen-side edge");
+        }
     }
 
     fn all_spots() -> [Spot; 8] {
@@ -1793,7 +1863,7 @@ mod tests {
         assert_eq!(b.right(), m.work.right() - 12.0, "screen-side edge at --dock-offset");
         let island = f.shape.island.unwrap();
         assert_eq!(f.shape.main.y - island.bottom(), 8.0, "--island-gap");
-        let pill = layout(&a, &Shapes::one(PILL_V.0, PILL_V.1)).main;
+        let pill = layout(&a, &Shapes { reach: Some(ISLAND.1 + ISLAND_GAP), ..Shapes::one(PILL_V.0, PILL_V.1) }).main;
         assert_eq!(pill.cy(), f.shape.main.cy(), "the vertical pill at the main capsule's centre");
         assert_eq!(pill.right(), f.shape.main.right());
     }

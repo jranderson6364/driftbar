@@ -41,7 +41,7 @@ describe("mixAt (split and merge crossfade)", () => {
 
 describe("verticalShapes", () => {
   const m = { width: 56, pillWidth: 28, mainH: 577, islandH: 177, pillH: 72, gap: 8 };
-  const right: Anchor = { x: 1597, y: 481.5, h: "end", v: "center" };
+  const right: Anchor = { x: 1597, y: 389, h: "end", v: "center" }; // T27: the pair's centre (glide.rs anchor_in_box)
 
   it("full is option B's pair, the island 8 px above the main capsule", () => {
     const r = layoutCapsules(right, verticalShapes("full", m));
@@ -68,6 +68,18 @@ describe("verticalShapes", () => {
       lastTop = r.island!.y;
     }
   });
+  it("T27: the main capsule stays put from the pill to the full dock, with M3's island, at k 1 and 0.8", () => {
+    for (const k of [1, 0.8]) {
+      const mk = { width: 56 * k, pillWidth: 28 * k, mainH: 400, islandH: 295 * k, pillH: 54 * k, gap: 8 * k };
+      const pill = verticalShapes("pill", mk);
+      const full = verticalShapes("full", mk);
+      const centre = (e: number) => {
+        const r = layoutCapsules(right, lerpShapes(pill, full, e)).main;
+        return r.y + r.h / 2;
+      };
+      for (const e of [0, 0.25, 0.5, 0.75, 1]) expect(centre(e), `k ${k}, e ${e}`).toBeCloseTo(right.y + (295 + 8) * k / 2, 9);
+    }
+  });
 });
 
 describe("columnMax", () => {
@@ -78,19 +90,29 @@ describe("columnMax", () => {
   });
 });
 
-describe("teleport and dock scale (DECISIONS #36, #37)", () => {
+describe("teleport and dock scale (DECISIONS #36, T27)", () => {
   it("a teleport swaps the orientation's contents at the jump only", () => {
     const from = restMix("horizontal");
     expect(teleportMix("vertical", from, 0.3)).toEqual(from);
     expect(teleportMix("vertical", from, 0.5)).toEqual(restMix("vertical"));
     expect(teleportMix("vertical", from, 1)).toEqual(restMix("vertical"));
   });
-  it("the dock is smaller on a high-scale monitor", () => {
-    expect(dockScaleFor(1, 0.8, 1.5)).toBe(1); // m0, 1080p at 100%
-    expect(dockScaleFor(1.25, 0.8, 1.5)).toBe(1);
-    expect(dockScaleFor(1.5, 0.8, 1.5)).toBe(0.8);
-    expect(dockScaleFor(1.75, 0.8, 1.5)).toBe(0.8); // m1, 2880x1800 at 175%
-    expect(dockScaleFor(2, 0, 1.5)).toBe(1); // a missing token never shrinks it to nothing
+  it("T27 (second report, rule B2): the dock takes the same share of its monitor's height everywhere, never above full size", () => {
+    const share = 0.044; // --dock-screen-share
+    const dockH = 56; // --dock-h
+    // Jason's monitors, height in CSS px: m0 the 27-inch 1080p at 100% (1080), m1 the laptop's 2880x1800 at 175% (1029).
+    const m0H = 1080;
+    const m1H = 1800 / 1.75;
+    const k0 = dockScaleFor(m0H, dockH, share);
+    const k1 = dockScaleFor(m1H, dockH, share);
+    // DECISIONS #37's rule left m0 at 1 (5.19% of its height) and m1 at 0.8 (4.36%): bigger on the bigger screen.
+    expect(Math.abs((dockH * k0) / m0H - (dockH * k1) / m1H)).toBeLessThan(0.002);
+    expect((dockH * k0) / m0H).toBeCloseTo(share, 6);
+    expect(k0).toBeCloseTo(0.849, 3);
+    expect(k1).toBeCloseTo(0.808, 3);
+    expect(dockScaleFor(2160, dockH, share)).toBe(1); // a tall screen: full size, never larger
+    expect(dockScaleFor(m0H, dockH, 0)).toBe(1); // a missing token never shrinks it
+    expect(dockScaleFor(0, dockH, share)).toBe(1); // nor an unknown screen
   });
 });
 
